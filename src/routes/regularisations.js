@@ -22,7 +22,7 @@ router.post('/', requirePermission('regularisations.raise'), async (req, res) =>
   }
   const id = crypto.randomUUID();
   const now = Date.now();
-  // AI triage (non-fatal if it fails or Gemini isn't configured — the request still
+  // AI triage (non-fatal if it fails or OpenAI isn't configured — the request still
   // gets raised either way, just without the tag/note). recentCount includes this one,
   // so the approver sees "Nth this month" without having to go count the worker's history.
   let category = null, triageNote = null;

@@ -1,5 +1,5 @@
 // Every image the app uploads arrives as a base64 data URL in JSON. Before anything is
-// stored or sent to Gemini it must (a) be a real JPEG/PNG — a value like
+// stored or sent to OpenAI it must (a) be a real JPEG/PNG — a value like
 // `x" onerror="…` must never reach an <img src> in the HR portal, and (b) be within a
 // size budget, so one phone with a broken shrink step can't fill the database.
 const LIMITS = {

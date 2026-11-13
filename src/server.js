@@ -58,7 +58,7 @@ app.get('/health', (req, res) => {
   } catch (e) { /* statfs unsupported */ }
   try { out.dbMb = Math.round(fs.statSync(require('node:path').join(DATA_DIR, 'tsg_workforce.sqlite')).size / 1048576); } catch (e) { /* ignore */ }
   out.lastBackupDay = backupSvc.lastBackupDay();
-  out.gemini = gemini.isConfigured();
+  out.openai = gemini.isConfigured();
   out.devBypass = process.env.NODE_ENV !== 'production' && process.env.DEV_BYPASS === '1';
   res.status(out.ok ? 200 : 503).json(out);
 });

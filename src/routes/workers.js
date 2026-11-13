@@ -100,7 +100,7 @@ router.put('/me', requireAuth('worker'), async (req, res) => {
     return res.status(400).json({ error: 'Emergency contact must be a 10-digit mobile number' });
   }
   // Screen 5: "Live check, one face only." A photo of a photo/screen, no face, or a group
-  // photo is refused; if the check can't run (no Gemini key / outage) the photo is kept
+  // photo is refused; if the check can't run (no OpenAI key / outage) the photo is kept
   // and the note tells HR it wasn't checked.
   const badImg = checkImages(body, { photoDataUrl: 'photo', bankPassbookDataUrl: 'document' });
   if (badImg) return res.status(badImg.status).json({ error: badImg.error });
@@ -455,14 +455,14 @@ router.get('/:id', requirePermission('workers.read'), (req, res) => {
 });
 
 // AI absenteeism-risk read (on demand, not computed automatically for every worker —
-// costs a Gemini call, so it only runs when HR actually opens it for one worker). No
+// costs an OpenAI call, so it only runs when HR actually opens it for one worker). No
 // training data or model needed: the last 30 days of present/absent is handed straight
-// to Gemini to read for a trend/pattern/cluster, same technique as the other AI checks
+// to OpenAI to read for a trend/pattern/cluster, same technique as the other AI checks
 // in this app (risk score aside, which is a cheap deterministic rule, not this).
 router.get('/:id/absenteeism-risk', requirePermission('workers.read'), async (req, res) => {
   const w = getScopedWorker(req.user, req.params.id);
   if (!w) return res.status(404).json({ error: 'Not found' });
-  if (!gemini.isConfigured()) return res.status(503).json({ error: 'AI risk check needs GEMINI_API_KEY configured' });
+  if (!gemini.isConfigured()) return res.status(503).json({ error: 'AI risk check needs OPENAI_API_KEY configured' });
   const since = Date.now() - 30 * 86400000;
   const presentDays = db.prepare(`SELECT DISTINCT ${time.sqlDay('ts')} AS d FROM punches WHERE worker_id = ? AND type = 'in' AND result = 'ok' AND ts >= ?`).all(w.id, since).map(r => r.d);
   const presentSet = new Set(presentDays);

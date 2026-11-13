@@ -31,7 +31,7 @@ const TELEPORT_MAX_ACCURACY_M = 100; // fixes vaguer than this aren't used for t
 // Deterministic risk-triage score (0-100) for an ALLOWED punch — every individual check
 // already passed (evaluatePunch's own thresholds decide block/allow), this just flags
 // "borderline on several signals at once" for HR to glance at on the Exceptions screen,
-// without needing to read every face-match note by hand. No extra Gemini call — built
+// without needing to read every face-match note by hand. No extra OpenAI call — built
 // entirely from signals evaluatePunch already gathered deciding whether to allow it.
 function computeRiskScore({ accuracy, accuracyLimit, distanceM, radius, faceBorderline, integritySuspicious, offline, offlineDelayMin, livenessBorderline }) {
   let score = 0;
@@ -116,7 +116,7 @@ async function evaluatePunch(w, input, ts, opts = {}) {
     return { ok: false, status: 409, body: { error: 'Punch-out time is before the punch-in time' } };
   }
 
-  // Automated face-match (Gemini vision judgement — not a certified biometric API; see
+  // Automated face-match (OpenAI vision judgement — not a certified biometric API; see
   // geminiClient.js). Compares against the Aadhaar photo (DigiLocker), not the
   // registration selfie — the Aadhaar photo is government-sourced, so this is a
   // stronger identity check than trusting the worker's own uploaded photo (2026-10-15,

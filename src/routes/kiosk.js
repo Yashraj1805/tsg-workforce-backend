@@ -79,7 +79,7 @@ router.post('/kiosk/face-detect', requireKiosk, async (req, res) => {
   const { frameDataUrl } = req.body || {};
   if (!frameDataUrl) return res.status(400).json({ error: 'frameDataUrl is required' });
   const bad = checkImages(req.body, { frameDataUrl: 'frame' }); if (bad) return res.status(bad.status).json({ error: bad.error });
-  if (!gemini.isConfigured()) return res.status(503).json({ error: 'Gemini not configured — auto-scan unavailable' });
+  if (!gemini.isConfigured()) return res.status(503).json({ error: 'OpenAI not configured — auto-scan unavailable' });
   const result = await gemini.detectFace(frameDataUrl);
   if (!result.ok) return res.status(502).json({ error: result.error });
   res.json({ faceDetected: result.faceDetected, reason: result.reason });

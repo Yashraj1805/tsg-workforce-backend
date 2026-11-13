@@ -185,7 +185,7 @@ router.post('/vendor-kyc/pan-photo', requirePermission('masters.write'), async (
   const { photoDataUrl } = req.body || {};
   if (!photoDataUrl) return res.status(400).json({ error: 'photoDataUrl is required' });
   const bad = checkImages(req.body, { photoDataUrl: 'document' }); if (bad) return res.status(bad.status).json({ error: bad.error });
-  if (!gemini.isConfigured()) return res.status(503).json({ error: 'PAN reading is not available (GEMINI_API_KEY not set) — enter the PAN number instead', manualEntry: true });
+  if (!gemini.isConfigured()) return res.status(503).json({ error: 'PAN reading is not available (OPENAI_API_KEY not set) — enter the PAN number instead', manualEntry: true });
   const r = await gemini.readPanCard(photoDataUrl);
   if (!r.ok) return res.status(502).json({ error: `Could not read the PAN card: ${r.error}`, manualEntry: true });
   const pan = (r.panNumber || '').toUpperCase().replace(/\s/g, '');

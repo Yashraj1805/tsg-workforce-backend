@@ -35,9 +35,9 @@ function checkDocument(field, value, workerId) {
 
 // ---- Face (R06 + blacklist on face) ----
 // Compares the registrant's live photo with every live and blacklisted worker's photo,
-// a few candidates per Gemini call. Same caution as the punch face check (punches.js):
+// a few candidates per OpenAI call. Same caution as the punch face check (punches.js):
 // a vision-model "match" is noisy, so it only blocks if a second, independent pairwise
-// comparison agrees. If Gemini is unavailable the check is skipped, not failed — the
+// comparison agrees. If OpenAI is unavailable the check is skipped, not failed — the
 // note tells HR it didn't run, and HR still sees both photos at approval.
 const BATCH = 6;
 const CONCURRENCY = 3;
@@ -45,7 +45,7 @@ const MATCH_CONFIDENCE = 0.8;
 
 async function checkFace(worker) {
   if (!worker.photo_data_url) return { ok: true, verdict: 'review', note: 'face check: no registration photo' };
-  if (!gemini.isConfigured()) return { ok: true, verdict: 'skipped', note: 'face check skipped: GEMINI_API_KEY not set' };
+  if (!gemini.isConfigured()) return { ok: true, verdict: 'skipped', note: 'face check skipped: OPENAI_API_KEY not set' };
 
   const candidates = db.prepare(`SELECT id, name, photo_data_url, blacklisted FROM workers
       WHERE id != ? AND photo_data_url IS NOT NULL AND (blacklisted = 1 OR ${LIVE})
@@ -89,7 +89,7 @@ async function checkFace(worker) {
 // confident verdict (no face / several faces / photo of a photo or screen); anything the
 // model can't decide, or an unavailable check, keeps the photo with a note for HR.
 async function checkRegistrationPhoto(photoDataUrl) {
-  if (!gemini.isConfigured()) return { ok: true, note: 'photo check skipped: GEMINI_API_KEY not set' };
+  if (!gemini.isConfigured()) return { ok: true, note: 'photo check skipped: OPENAI_API_KEY not set' };
   const r = await gemini.checkRegistrationPhoto(photoDataUrl);
   if (!r.ok) return { ok: true, note: `photo check unavailable: ${r.error}` };
   const sure = r.confidence >= 0.75;

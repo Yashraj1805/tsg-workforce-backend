@@ -29,7 +29,7 @@ Every security check runs here on the server — the app only reports what the p
 - **UIDAI offline-verification certificate** (`AADHAAR_QR_CERT_PATH`) — without it Aadhaar QRs are decoded but their signature isn't checked.
 - **SMS gateway** (`SMS_WEBHOOK_URL`) and **SMTP** (`SMTP_*`) — OTPs, approval SMS, alerts and report emails are only logged (dev servers also save emails to `data/outbox/*.eml`).
 - **WATI** (`WATI_*`) — WhatsApp copy of the manager's email.
-- **Gemini** (`GEMINI_API_KEY`) — face match, spoof check, photo check, PAN OCR. Not a certified biometric API (see `geminiClient.js`); swap for a licensed one when procured.
+- **OpenAI** (`OPENAI_API_KEY`) — face match, spoof check, photo check, PAN OCR. Not a certified biometric API (see `geminiClient.js`, whose name predates the 2026-11-13 switch from Google Gemini); swap for a licensed one when procured.
 - Hosting in India on an encrypted volume, `BACKUP_DIR` on separate storage, HTTPS, and legal sign-off of the consent text (`src/registrationOptions.js`, marked DRAFT).
 - Production: set `NODE_ENV=production`, `ADMIN_BOOTSTRAP_EMAILS` and `ADMIN_BOOTSTRAP_PASSWORD` (see "Roles and access").
 

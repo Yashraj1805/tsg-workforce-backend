@@ -74,7 +74,7 @@ async function composeAnswer(question, data) {
 }
 
 async function ask(question, user, history) {
-  if (!gemini.isConfigured()) return { ok: false, error: 'AI assistant needs GEMINI_API_KEY configured' };
+  if (!gemini.isConfigured()) return { ok: false, error: 'AI assistant needs OPENAI_API_KEY configured' };
   const scope = workerScopeSql(user, 'w');
 
   const extracted = await extractParams(question, history);

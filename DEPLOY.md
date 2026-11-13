@@ -20,8 +20,8 @@ break a deploy:
    |---|---|
    | `DATA_DIR` | `/data` *(different in cloud — must match the Volume mount)* |
    | `JWT_SECRET` | a fresh 64-hex string: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` *(different in cloud — never reuse the dev one)* |
-   | `GEMINI_API_KEY` | same as local |
-   | `GEMINI_MODEL` | `gemini-3.5-flash-lite` |
+   | `OPENAI_API_KEY` | same as local |
+   | `OPENAI_MODEL` | `gpt-4o-mini` |
    | `ADMIN_BOOTSTRAP_EMAILS` | `harpreet@thesachdevgroup.com` |
    | `ADMIN_BOOTSTRAP_PASSWORD` | a temporary password for that account (changed at first login) |
    | `DEV_BYPASS` | `1` only while testing without WATI/SMS (OTP shown in app). **Delete before real workers.** Ignored when `NODE_ENV=production`. |

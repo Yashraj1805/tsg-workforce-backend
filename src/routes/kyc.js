@@ -41,7 +41,7 @@ router.post('/face-detect', requireAuth('worker'), async (req, res) => {
   const { frameDataUrl } = req.body || {};
   if (!frameDataUrl) return res.status(400).json({ error: 'frameDataUrl is required' });
   const bad = checkImages(req.body, { frameDataUrl: 'frame' }); if (bad) return res.status(bad.status).json({ error: bad.error });
-  if (!gemini.isConfigured()) return res.status(503).json({ error: 'Gemini not configured — auto-scan unavailable' });
+  if (!gemini.isConfigured()) return res.status(503).json({ error: 'OpenAI not configured — auto-scan unavailable' });
   const result = await gemini.detectFace(frameDataUrl);
   if (!result.ok) return res.status(502).json({ error: result.error });
   res.json({ faceDetected: result.faceDetected, reason: result.reason });
@@ -228,7 +228,7 @@ router.post('/pan/photo', requireAuth('worker'), requireConsent, async (req, res
   const { photoDataUrl } = req.body || {};
   if (!photoDataUrl) return res.status(400).json({ error: 'photoDataUrl is required' });
   const bad = checkImages(req.body, { photoDataUrl: 'document' }); if (bad) return res.status(bad.status).json({ error: bad.error });
-  if (!gemini.isConfigured()) return res.status(503).json({ error: 'PAN reading is not available (GEMINI_API_KEY not set) — enter the PAN number instead', manualEntry: true });
+  if (!gemini.isConfigured()) return res.status(503).json({ error: 'PAN reading is not available (OPENAI_API_KEY not set) — enter the PAN number instead', manualEntry: true });
   const r = await gemini.readPanCard(photoDataUrl);
   if (!r.ok) return res.status(502).json({ error: `Could not read the PAN card: ${r.error}`, manualEntry: true });
   const pan = (r.panNumber || '').toUpperCase().replace(/\s/g, '');
@@ -243,7 +243,7 @@ router.post('/pan/photo', requireAuth('worker'), requireConsent, async (req, res
 
 // ---- PAN (BRD FR-K07 / R05) ----
 // Verifies the number read from the PAN photo; a typed `pan` is only the fallback for
-// when the photo can't be read (no Gemini key / OCR failure).
+// when the photo can't be read (no OpenAI key / OCR failure).
 router.post('/pan/verify', requireAuth('worker'), requireConsent, async (req, res) => {
   const me = db.prepare('SELECT pan_ocr_number FROM workers WHERE id = ?').get(req.auth.sub);
   const pan = ((req.body || {}).pan || me.pan_ocr_number || '').toUpperCase();
