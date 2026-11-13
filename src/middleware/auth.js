@@ -65,6 +65,23 @@ function requirePermission(permission) {
   };
 }
 
+// Like requirePermission, but passes if the role holds ANY of the listed permissions —
+// e.g. send-back/reject on a registration is valid from either approval stage (Admin
+// department's first check or Central HR's final one), not just one specific permission.
+function requireAnyPermission(...permissions) {
+  return (req, res, next) => {
+    const { payload, error } = readToken(req);
+    if (error) return res.status(401).json({ error });
+    if (payload.role === 'worker') return res.status(403).json({ error: 'Workers cannot access this endpoint' });
+    const user = loadAdminUser(payload);
+    if (!user) return res.status(401).json({ error: 'Account not found or deactivated — sign in again' });
+    if (!permissions.some(p => can(user.role, p))) return res.status(403).json({ error: `Your role (${user.role}) does not have any of: ${permissions.join(', ')}` });
+    req.auth = payload;
+    req.user = user;
+    next();
+  };
+}
+
 // R20 gate tablet: a paired kiosk's token. The kiosk row must still be active and on the
 // same device it was paired on.
 function requireKiosk(req, res, next) {
@@ -83,4 +100,4 @@ function requireKiosk(req, res, next) {
   next();
 }
 
-module.exports = { issueToken, requireAuth, requirePermission, requireKiosk };
+module.exports = { issueToken, requireAuth, requirePermission, requireAnyPermission, requireKiosk };

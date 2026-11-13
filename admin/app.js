@@ -10,7 +10,7 @@ let state = { token: localStorage.getItem(TOKEN_KEY) || null, user: null, permis
 const ROLE_LABELS = {
   reporting_manager: 'Reporting Manager', site_hr: 'Team Lead', central_hr: 'Central HR',
   location_head: 'Location Head', vendor_coordinator: 'Vendor Coordinator', mis_finance: 'MIS / Finance',
-  security: 'Security', system_admin: 'System Admin', super_admin: 'Super Admin',
+  security: 'Security', system_admin: 'System Admin', admin: 'Admin', super_admin: 'Super Admin',
 };
 function roleLabel(r) { return ROLE_LABELS[r] || r; }
 
@@ -382,7 +382,8 @@ async function renderWorkers(content) {
         <select id="statusFilter">
           <option value="">All</option>
           <option value="draft">Draft (incomplete)</option>
-          <option value="pending">Pending approval</option>
+          <option value="pending_admin">Pending admin check</option>
+          <option value="pending">Pending HR approval</option>
           <option value="sent_back">Sent back</option>
           <option value="approved">Approved</option>
           <option value="rejected">Rejected</option>
@@ -520,7 +521,9 @@ async function openWorkerDrawer(id, onChange) {
   try {
     const w = await api(`/workers/${id}`);
     const canApprove = state.permissions.includes('workers.approve');
+    const canFirstApprove = state.permissions.includes('workers.first_approve');
     const canManage = state.permissions.includes('workers.manage');
+    const canSendBackOrReject = (canApprove && w.status === 'pending') || (canFirstApprove && w.status === 'pending_admin');
     const docs = [
       { label: 'Photo', url: w.photo_data_url },
       { label: 'Aadhaar photo', url: w.aadhaar_photo_url },
@@ -551,7 +554,9 @@ async function openWorkerDrawer(id, onChange) {
         ${w.reject_reason ? `<dt>Rejected</dt><dd>${esc(w.reject_reason)}</dd>` : ''}
       </dl>
       <div class="actions-row">
-        ${canApprove && w.status === 'pending' ? `<button class="btn primary small" id="actApprove">Approve</button><button class="btn secondary small" id="actSendBack">Send back</button><button class="btn danger small" id="actReject">Reject</button>` : ''}
+        ${canFirstApprove && w.status === 'pending_admin' ? `<button class="btn primary small" id="actFirstApprove">First approve</button>` : ''}
+        ${canApprove && w.status === 'pending' ? `<button class="btn primary small" id="actApprove">Approve</button>` : ''}
+        ${canSendBackOrReject ? `<button class="btn secondary small" id="actSendBack">Send back</button><button class="btn danger small" id="actReject">Reject</button>` : ''}
         ${canManage && w.status === 'approved' ? `<button class="btn secondary small" id="actTransfer">Transfer</button><button class="btn secondary small" id="actResetDevice">Reset device</button><button class="btn danger small" id="actExit">Mark exited</button>` : ''}
         ${canManage && ['draft', 'sent_back', 'rejected', 'exited'].includes(w.status) && !w.blacklisted ? `<button class="btn danger small" id="actDelete">Delete ${esc(w.status === 'draft' ? 'draft' : 'record')}</button>` : ''}
       </div>`;
@@ -560,6 +565,11 @@ async function openWorkerDrawer(id, onChange) {
     const act = async (path, body) => {
       try { await api(`/workers/${id}/${path}`, { method: 'POST', body: body || {} }); toast('Done', 'success'); overlay.remove(); onChange && onChange(); }
       catch (e) { toast(e.message, 'error'); }
+    };
+    const firstApproveBtn = overlay.querySelector('#actFirstApprove');
+    if (firstApproveBtn) firstApproveBtn.onclick = async () => {
+      if (!await openConfirmDialog(`Confirm ${w.name || 'this worker'} is who they say they are and actually joined — send on to Central HR for final approval?`, { confirmLabel: 'First approve' })) return;
+      await act('first-approve');
     };
     const approveBtn = overlay.querySelector('#actApprove');
     if (approveBtn) approveBtn.onclick = () => openFormDialog('Approve ' + (w.name || 'worker'), [

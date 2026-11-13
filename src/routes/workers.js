@@ -1,7 +1,7 @@
 const express = require('express');
 const crypto = require('node:crypto');
 const { db, addAudit } = require('../db');
-const { requireAuth, requirePermission } = require('../middleware/auth');
+const { requireAuth, requirePermission, requireAnyPermission } = require('../middleware/auth');
 const { workerScopeSql, ROLE_SCOPE } = require('../rbac');
 const time = require('../services/time');
 const { namesMatch } = require('../services/nameMatch');
@@ -26,7 +26,9 @@ const maskPan = (p) => (p && /^[A-Z]{5}\d{4}[A-Z]$/i.test(p)) ? p.slice(0, 2) + 
 function publicWorker(w, user, { detail = false } = {}) {
   if (!w) return w;
   const o = { ...w };
-  const approver = user && can(user.role, 'workers.approve');
+  // Either approval stage gets the full detail view (PAN image/number, KYC docs) - Admin
+  // department needs to see these to confirm identity just as much as Central HR does.
+  const approver = user && (can(user.role, 'workers.approve') || can(user.role, 'workers.first_approve'));
   for (const c of SECRET_COLS) delete o[c];
   if (!detail) { o.photo_data_url = (w.photo_thumb && w.photo_thumb !== 'none') ? w.photo_thumb : w.photo_data_url; for (const c of KYC_IMAGE_COLS) delete o[c]; }
   else if (!approver) for (const c of KYC_IMAGE_COLS) delete o[c];
@@ -189,8 +191,10 @@ router.post('/me/submit', requireAuth('worker'), async (req, res) => {
   db.prepare('UPDATE workers SET face_check_note = ?, face_check_status = ? WHERE id = ?').run(face.note, face.verdict, w.id);
   if (!face.ok) return refuseSubmit(res, w, { ...face, audit: face.note });
 
-  db.prepare("UPDATE workers SET status = 'pending' WHERE id = ?").run(w.id);
-  addAudit(w.mobile, 'submit_registration', `Worker ${w.name} submitted for HR approval (${face.note})`);
+  // Two-step approval (Harpreet, 2026-11-13): Admin department's first check comes
+  // before Central HR's final approval - see rbac.js.
+  db.prepare("UPDATE workers SET status = 'pending_admin' WHERE id = ?").run(w.id);
+  addAudit(w.mobile, 'submit_registration', `Worker ${w.name} submitted for admin department's first check (${face.note})`);
   res.json(getWorker(w.id));
 });
 
@@ -496,6 +500,19 @@ function readManager(body) {
   return { name, email };
 }
 
+// Admin department's first check (Harpreet, 2026-11-13): confirms this is genuinely the
+// person who showed up/joined, before Central HR's final KYC review below. Deliberately
+// no Aadhaar/PAN/face-check gating here - those are Central HR's job at the final step;
+// this stage is about recognising the person, not re-verifying documents.
+router.post('/:id/first-approve', requirePermission('workers.first_approve'), (req, res) => {
+  const w = getScopedWorker(req.user, req.params.id);
+  if (!w) return res.status(404).json({ error: 'Not found' });
+  if (w.status !== 'pending_admin') return res.status(400).json({ error: `Cannot first-approve a worker with status "${w.status}"` });
+  db.prepare("UPDATE workers SET status = 'pending' WHERE id = ?").run(w.id);
+  addAudit(req.auth.email, 'first_approve_registration', `${w.name} (${w.id}): admin department confirmed first check — now awaiting Central HR's final approval`);
+  res.json(getWorker(w.id));
+});
+
 router.post('/:id/approve', requirePermission('workers.approve'), (req, res) => {
   const w = getScopedWorker(req.user, req.params.id);
   if (!w) return res.status(404).json({ error: 'Not found' });
@@ -562,7 +579,9 @@ router.get('/meta/reporting-managers', requirePermission('workers.approve'), (re
     FROM workers WHERE reporting_manager_email IS NOT NULL GROUP BY reporting_manager_email ORDER BY name`).all());
 });
 
-router.post('/:id/send-back', requirePermission('workers.approve'), (req, res) => {
+// Either approval stage can send a bad registration back or reject it outright, not
+// just Central HR's final stage.
+router.post('/:id/send-back', requireAnyPermission('workers.approve', 'workers.first_approve'), (req, res) => {
   const { reason } = req.body || {};
   if (!reason) return res.status(400).json({ error: 'reason is required' });
   const w = getScopedWorker(req.user, req.params.id);
@@ -573,7 +592,7 @@ router.post('/:id/send-back', requirePermission('workers.approve'), (req, res) =
   res.json(getWorker(w.id));
 });
 
-router.post('/:id/reject', requirePermission('workers.approve'), (req, res) => {
+router.post('/:id/reject', requireAnyPermission('workers.approve', 'workers.first_approve'), (req, res) => {
   const w = getScopedWorker(req.user, req.params.id);
   if (!w) return res.status(404).json({ error: 'Not found' });
   // A rejection the worker never hears about means they keep turning up at the gate.

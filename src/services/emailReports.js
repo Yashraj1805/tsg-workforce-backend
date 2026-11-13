@@ -56,7 +56,8 @@ const REPORTS = [
   { key: 'my_team', title: 'My team today', to: 'Each reporting manager (+ WhatsApp copy)', schedule: 'daily', time: '10:30', shows: 'Own staff: present with in-time, absent, not punched' },
   { key: 'site_summary', title: 'Site summary', to: 'Team Lead, location head', schedule: 'daily', time: '11:00', shows: 'Present and absent by vendor and job' },
   { key: 'missed_punch_out', title: 'Missed punch-out', to: 'Team Lead, reporting manager', schedule: 'daily', time: '20:00', shows: 'Staff who punched in but not out' },
-  { key: 'pending_approvals', title: 'Pending approvals', to: 'Central HR', schedule: 'daily', time: '09:00', shows: 'Workers waiting for approval' },
+  { key: 'first_approvals', title: 'Pending admin checks', to: 'Admin department', schedule: 'daily', time: '08:45', shows: 'Workers waiting for the admin department\'s first check' },
+  { key: 'pending_approvals', title: 'Pending approvals', to: 'Central HR', schedule: 'daily', time: '09:00', shows: 'Workers waiting for final approval' },
   { key: 'weekly_summary', title: 'Weekly summary', to: 'Central HR', schedule: 'weekly', weekday: 1, time: '09:00', shows: 'Attendance % by location and vendor' },
   { key: 'muster_roll', title: 'Muster roll', to: 'HR, Finance, vendor', schedule: 'monthly', time: '09:00', shows: 'Day-wise attendance per vendor (last month)' },
   { key: 'vendor_bill', title: 'Vendor bill check', to: 'Finance (+ Purchase as extra receiver)', schedule: 'monthly', time: '09:30', shows: 'System days per vendor (last month)' },
@@ -154,6 +155,15 @@ const BUILDERS = {
       out.push({ to: [email], subject: `Missed punch-out in your team — ${list.length}`, text: [`Punched in but not out today (${fmtDate(d)}):`, ...list.map(r => `  ${r.worker} — in ${r.in} (${r.location})`)].join('\n'), attachments: [{ filename: `missed-punch-out-${d}.xlsx`, content: await attendanceSheet(list) }] });
     }
     return out;
+  },
+  async first_approvals() {
+    const rows = db.prepare(`SELECT w.name, w.mobile, w.designation, w.created_at, l.name loc, v.name vendor FROM workers w
+        LEFT JOIN locations l ON l.id = w.location_id LEFT JOIN vendors v ON v.id = w.vendor_id WHERE w.status = 'pending_admin' ORDER BY w.created_at`).all();
+    if (!rows.length) return [];
+    const to = usersWithRole('admin').map(u => u.email);
+    const data = rows.map(r => ({ worker: r.name, mobile: r.mobile, job: r.designation, vendor: r.vendor, location: r.loc, submitted: dayOf(r.created_at) }));
+    return [{ to, subject: `${rows.length} worker(s) waiting for your first check`, text: ['Waiting for the admin department\'s first check:', ...data.map(r => `  ${r.worker} — ${r.job || '-'} — ${r.vendor || '-'} @ ${r.location || '-'}`)].join('\n'),
+      attachments: [{ filename: 'pending-admin-checks.xlsx', content: await xlsx('Pending', [{ header: 'Worker', key: 'worker', width: 22 }, { header: 'Mobile', key: 'mobile', width: 13 }, { header: 'Job', key: 'job', width: 16 }, { header: 'Vendor', key: 'vendor', width: 18 }, { header: 'Location', key: 'location', width: 18 }], data) }] }];
   },
   async pending_approvals() {
     const rows = db.prepare(`SELECT w.name, w.mobile, w.designation, w.created_at, w.face_check_status, l.name loc, v.name vendor FROM workers w

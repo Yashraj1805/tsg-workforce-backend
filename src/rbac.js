@@ -16,6 +16,12 @@ const ROLES = {
   mis_finance: 'MIS / Finance',
   security: 'Security',
   system_admin: 'System Admin',
+  // Admin department: the ground-floor first check on a new registration (Harpreet,
+  // 2026-11-13: "first approval admin department karega kyuki vo jante h kaunse bande
+  // aaye" - they physically know who actually showed up/joined). Deliberately a
+  // DIFFERENT role from System Admin above, which is setup-only (masters/users) and has
+  // no worker-data access at all - this role is the opposite: worker data, no setup.
+  admin: 'Admin',
   // 2026-10-29 (Harpreet): System Admin is deliberately scoped to setup-only (masters/
   // users), not worker data - see ROLE_SCOPE below. Super Admin is the separate "sees and
   // can do everything" role, for whoever should have the full picture.
@@ -33,6 +39,7 @@ const ROLE_SCOPE = {
   mis_finance: 'all',
   security: 'all',
   system_admin: 'none',           // sets up masters/users; no access to worker data
+  admin: 'all',                   // a central department, not tied to one site/vendor
   super_admin: 'all',
 };
 
@@ -40,9 +47,17 @@ const ROLE_SCOPE = {
 // omission — e.g. nobody but central_hr has workers.approve, so Team Lead can't approve
 // their own requests, and security/MIS/location head/vendor coordinator have no write
 // permission at all.
+//
+// Registration approval is two-step (Harpreet, 2026-11-13): a worker who finishes KYC
+// lands in 'pending_admin' first. Admin department (workers.first_approve) confirms the
+// person is who they say they are and actually showed up, which moves them to 'pending'.
+// Only then does Central HR (workers.approve) do the final KYC/duplicate/face-check
+// review and approve. Either stage can send back or reject (workers.first_approve is
+// included there too, see routes/workers.js).
 const PERMISSIONS = {
-  'workers.read':          ['reporting_manager', 'site_hr', 'central_hr', 'location_head', 'vendor_coordinator', 'mis_finance'],
-  'workers.approve':       ['central_hr'],             // approve / send back / reject
+  'workers.read':          ['reporting_manager', 'site_hr', 'central_hr', 'location_head', 'vendor_coordinator', 'mis_finance', 'admin'],
+  'workers.first_approve': ['admin'],                  // first check ('pending_admin' -> 'pending')
+  'workers.approve':       ['central_hr'],             // final approve ('pending' -> 'approved') / send back / reject
   'workers.manage':        ['central_hr'],             // transfer / exit / blacklist
   'punches.read':          ['reporting_manager', 'site_hr', 'central_hr', 'location_head', 'vendor_coordinator', 'mis_finance', 'security'],
   'regularisations.read':  ['reporting_manager', 'site_hr', 'central_hr', 'location_head', 'mis_finance'],

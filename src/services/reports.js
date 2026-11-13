@@ -69,7 +69,9 @@ function dashboard(scope, f, day) {
     punchedOut: outSet.size,
     stillIn: [...inSet].filter(id => !outSet.has(id)).length,
     blocked: punches.filter(p => p.result === 'blocked').length,
-    pendingApprovals: db.prepare(`SELECT COUNT(*) n FROM workers w LEFT JOIN locations l ON l.id = w.location_id WHERE w.status = 'pending' AND ${scope.sql}${filterSql(f).sql}`).get(...scope.args, ...filterSql(f).args).n,
+    // Both approval stages (Admin department's first check and Central HR's final one)
+    // count as "pending" here - either way, the worker still can't punch in yet.
+    pendingApprovals: db.prepare(`SELECT COUNT(*) n FROM workers w LEFT JOIN locations l ON l.id = w.location_id WHERE w.status IN ('pending_admin', 'pending') AND ${scope.sql}${filterSql(f).sql}`).get(...scope.args, ...filterSql(f).args).n,
     byLocation: Object.values(byLocation).sort((a, b) => b.total - a.total),
     byVendor: Object.values(byVendor).sort((a, b) => b.total - a.total),
     // Department (job)-wise outsourced headcount, per vendor — "how many of this
