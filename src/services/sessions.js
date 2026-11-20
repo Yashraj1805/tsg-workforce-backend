@@ -10,6 +10,13 @@ const crypto = require('node:crypto');
 const { db, addAudit } = require('../db');
 
 const ADMIN_IDLE_MS = 15 * 60 * 1000;
+// A gate tablet is physically unattended and punches people in/out all day, every day -
+// going completely silent for 2 days means it's disconnected, powered off, or gone
+// missing, not just "idle" the way an admin tab in a browser is. This is a fail-safe,
+// not the primary control (requireKiosk's device-id binding + instant status revoke in
+// src/middleware/auth.js already cover a stolen tablet) - it catches the case nobody
+// remembered to retire it.
+const KIOSK_IDLE_MS = 48 * 60 * 60 * 1000;
 const TOUCH_EVERY_MS = 30 * 1000; // don't write last_seen on every single request
 
 function startSession(kind, userId, identifier, detail) {
@@ -35,11 +42,15 @@ function checkSession(payload) {
   if (!payload.sid) return 'Session expired — please sign in again';
   const s = db.prepare('SELECT * FROM sessions WHERE id = ?').get(payload.sid);
   if (!s || s.user_id !== payload.sub) return 'Session not found — please sign in again';
-  if (s.ended_at) return s.end_reason === 'idle_timeout' ? 'Signed out after 15 minutes without use — please sign in again' : 'You have signed out — please sign in again';
+  if (s.ended_at) return s.end_reason === 'idle_timeout' ? (s.kind === 'kiosk' ? 'This gate tablet has been idle too long — pair it again' : 'Signed out after 15 minutes without use — please sign in again') : 'You have signed out — please sign in again';
   const now = Date.now();
   if ((s.kind === 'admin' || s.kind === 'assisted') && now - s.last_seen_at > ADMIN_IDLE_MS) {
     endSession(s.id, 'idle_timeout');
     return 'Signed out after 15 minutes without use — please sign in again';
+  }
+  if (s.kind === 'kiosk' && now - s.last_seen_at > KIOSK_IDLE_MS) {
+    endSession(s.id, 'idle_timeout');
+    return 'This gate tablet has been idle too long — pair it again';
   }
   if (now - s.last_seen_at > TOUCH_EVERY_MS) db.prepare('UPDATE sessions SET last_seen_at = ? WHERE id = ?').run(now, s.id);
   return null;
