@@ -156,11 +156,17 @@ async function evaluatePunch(w, input, ts, opts = {}) {
     const first = await gemini.compareFaces(refPhoto, selfieDataUrl);
     if (first.ok) {
       const firstNote = `samePerson=${first.samePerson} confidence=${first.confidence} spoofSuspected=${first.spoofSuspected}: ${first.reason}`;
-      const mismatch = !first.samePerson && first.confidence >= 0.75;
+      // Any "different person" read triggers a second, independent opinion - not just a
+      // confident one. A low-confidence mismatch used to be waved through untested (2026-
+      // 11-20, confirmed live: a clear mismatch at confidence=0.4 punched through because
+      // it never cleared the old >=0.75 gate to even get a second look). The two-call
+      // agreement itself is now the confidence check: block only if both calls land on
+      // "different person", whatever their individual confidence numbers were.
+      const mismatch = !first.samePerson;
       if (mismatch || first.spoofSuspected) {
         const second = await gemini.compareFaces(refPhoto, selfieDataUrl);
         const secondNote = second.ok ? `samePerson=${second.samePerson} confidence=${second.confidence} spoofSuspected=${second.spoofSuspected}: ${second.reason}` : `failed: ${second.error}`;
-        if (second.ok && mismatch && !second.samePerson && second.confidence >= 0.75) {
+        if (second.ok && mismatch && !second.samePerson) {
           return block('face_mismatch', 422, `Selfie doesn't appear to match your ${w.reference_photo_url ? 'confirmed reference' : 'Aadhaar'} photo (${second.reason})`, `[check 1] ${firstNote} | [check 2 confirmed] ${secondNote}`, distanceM);
         }
         if (second.ok && first.spoofSuspected && second.spoofSuspected) {
