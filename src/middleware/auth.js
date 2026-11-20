@@ -5,6 +5,10 @@ const { checkSession } = require('../services/sessions');
 
 const SECRET = process.env.JWT_SECRET;
 if (!SECRET) throw new Error('JWT_SECRET is not set in .env — generate one (e.g. `openssl rand -hex 32`) before starting the server');
+// A short/guessable secret lets anyone who gets it forge an admin or worker token
+// offline, with no rate limit to catch the attempt. 32 hex chars = 128 bits is the
+// floor for that not being brute-forceable; `openssl rand -hex 32` gives 64.
+if (SECRET.length < 32) throw new Error(`JWT_SECRET is only ${SECRET.length} characters — too short/guessable. Generate a real one: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`);
 
 function issueToken(payload, expiresIn) {
   return jwt.sign(payload, SECRET, { expiresIn });

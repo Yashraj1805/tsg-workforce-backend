@@ -15,7 +15,16 @@ const pkg = require('../package.json');
 const app = express();
 app.set('trust proxy', 1); // Railway/any reverse proxy: rate limits and logs see the real client IP
 app.use(helmet());
-app.use(cors());
+// Everything here is Bearer-token auth (never cookies), so CORS isn't a CSRF vector -
+// but an open `*` still lets any website's JS hit the public, unauthenticated endpoints
+// (worker OTP request, vehicle lookup, etc.) directly from a visitor's browser. The
+// admin portal is served from this same origin (/admin) so it needs no CORS at all; the
+// Capacitor app and server-to-server calls (website backend, Setu, etc.) aren't browsers
+// and are never subject to CORS either way. Default is "no cross-origin browser access"
+// - set ALLOWED_ORIGINS (comma-separated) only if a browser-based caller on another
+// origin genuinely needs it.
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
+app.use(cors(allowedOrigins.length ? { origin: allowedOrigins } : { origin: false }));
 
 // ---- Request log: one line per request with an id, so a worker's "it didn't work at
 // 9:03" can be found. Bodies are never logged (they carry photos and ID numbers).
@@ -44,6 +53,15 @@ app.use('/api/kiosk/pair', small, pairLimit);
 // Website vehicle lookup: tiny bodies, strict per-IP limit (each uncached call is billed).
 const vehicleLimit = rateLimit({ windowMs: 60 * 60 * 1000, limit: Number(process.env.VEHICLE_LOOKUPS_PER_HOUR || 20), standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many lookups from this network - try again in an hour' } });
 app.use('/api/public/vehicle', small, vehicleLimit);
+// Punch submission and the AI assistant both trigger real OpenAI calls (cost per call)
+// on top of being the security-critical path (face-match, geofence) — neither had any
+// limit before. 30/15min is generous for a legitimate worker's retries (bad GPS, face
+// didn't lock) but stops a scripted hammer; the assistant is a desk tool, not something
+// anyone taps dozens of times a minute.
+const punchLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many punch attempts from this network — wait a few minutes and try again' } });
+app.use('/api/punches', (req, res, next) => (req.method === 'POST' ? punchLimit(req, res, next) : next())); // prefix match also covers /api/punches/offline
+const assistantLimit = rateLimit({ windowMs: 10 * 60 * 1000, limit: 20, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many AI assistant questions — wait a few minutes and try again' } });
+app.use('/api/assistant', assistantLimit);
 app.use(express.json({ limit: '8mb' })); // selfies/photos travel as base64 data URLs for now
 
 // ---- Health: deep enough that a monitor notices a broken DB, a full disk or a missed

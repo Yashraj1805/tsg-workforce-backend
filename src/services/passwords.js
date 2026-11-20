@@ -3,9 +3,15 @@
 // it from their Account screen. Hashing is scrypt from node:crypto — no extra dependency,
 // per-user random salt, parameters stored alongside the hash so they can be raised later.
 //
-// Login throttle: 5 wrong passwords in a row locks the email for 15 minutes (in memory —
-// a restart clears it, which is fine for the pilot; it still stops a phone brute-forcing).
+// Login throttle: 5 wrong passwords in a row locks the email for 15 minutes. Persisted
+// in its own table (same pattern as otp.js's otp_locks) rather than an in-memory Map —
+// an in-memory lock reset to zero on every deploy/restart, which on a server that
+// redeploys often (every fix this session) meant the throttle was barely ever actually
+// in effect (2026-11-20).
 const crypto = require('node:crypto');
+const { db } = require('../db');
+
+db.exec('CREATE TABLE IF NOT EXISTS login_locks (email TEXT PRIMARY KEY, fail_count INTEGER NOT NULL, locked_until INTEGER NOT NULL)');
 
 const SCRYPT = { N: 16384, r: 8, p: 1, keylen: 64 };
 const MIN_LENGTH = 8;
@@ -44,22 +50,23 @@ function generateTempPassword() {
   return out;
 }
 
-const fails = new Map(); // email -> { count, lockedUntil }
 function lockedFor(email) {
-  const f = fails.get(email.toLowerCase());
-  if (!f || !f.lockedUntil) return 0;
-  const left = f.lockedUntil - Date.now();
-  if (left <= 0) { fails.delete(email.toLowerCase()); return 0; }
+  const k = email.toLowerCase();
+  const row = db.prepare('SELECT locked_until FROM login_locks WHERE email = ?').get(k);
+  if (!row || !row.locked_until) return 0;
+  const left = row.locked_until - Date.now();
+  if (left <= 0) { db.prepare('DELETE FROM login_locks WHERE email = ?').run(k); return 0; }
   return left;
 }
 function recordFailure(email) {
   const k = email.toLowerCase();
-  const f = fails.get(k) || { count: 0, lockedUntil: 0 };
-  f.count += 1;
-  if (f.count >= MAX_FAILS) { f.lockedUntil = Date.now() + LOCK_MS; f.count = 0; }
-  fails.set(k, f);
-  return f.lockedUntil ? LOCK_MS : 0;
+  const row = db.prepare('SELECT fail_count FROM login_locks WHERE email = ?').get(k);
+  const count = (row ? row.fail_count : 0) + 1;
+  const lockedUntil = count >= MAX_FAILS ? Date.now() + LOCK_MS : 0;
+  db.prepare('INSERT OR REPLACE INTO login_locks (email, fail_count, locked_until) VALUES (?,?,?)')
+    .run(k, lockedUntil ? 0 : count, lockedUntil);
+  return lockedUntil ? LOCK_MS : 0;
 }
-function clearFailures(email) { fails.delete(email.toLowerCase()); }
+function clearFailures(email) { db.prepare('DELETE FROM login_locks WHERE email = ?').run(email.toLowerCase()); }
 
 module.exports = { validatePassword, hashPassword, verifyPassword, generateTempPassword, lockedFor, recordFailure, clearFailures, MIN_LENGTH };
