@@ -86,6 +86,13 @@ function readVendor(body, existing) {
   if (v.gstin && !GSTIN_RE.test(v.gstin)) return { error: 'GSTIN should be 15 characters, e.g. 07ABCDE1234F1Z5' };
   if (v.phone && !/^\d{10}$/.test(v.phone)) return { error: 'Phone should be a 10-digit mobile number' };
   if (v.contact_pan_number && !PAN_RE.test(v.contact_pan_number)) return { error: 'Contact person PAN looks invalid, e.g. ABCDE1234F' };
+  // The /vendor-kyc/pan-photo OCR endpoint already validates this field in isolation,
+  // but nothing stopped POST/PUT /vendors from being called directly with an
+  // unvalidated contactPanPhotoDataUrl, bypassing that check entirely and writing
+  // whatever string was sent straight into the vendors table (and later into an <img
+  // src> in the admin portal).
+  const badPhoto = checkImages(body, { contactPanPhotoDataUrl: 'document' });
+  if (badPhoto) return { error: badPhoto.error };
   for (const d of ['contract_start', 'contract_end']) if (v[d] && !DATE_RE.test(v[d])) return { error: 'Contract dates must be YYYY-MM-DD' };
   if (v.contract_start && v.contract_end && v.contract_end < v.contract_start) return { error: 'Contract end date is before the start date' };
   if (!['active', 'inactive'].includes(v.status)) return { error: 'status must be "active" or "inactive"' };
