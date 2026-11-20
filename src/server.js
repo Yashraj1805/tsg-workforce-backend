@@ -90,6 +90,7 @@ app.use('/api/system', require('./routes/system'));
 app.use('/api/worker-requests', require('./routes/workerRequests'));
 app.use('/api/assistant', require('./routes/assistant'));
 app.use('/api/public', require('./routes/vehicle')); // website: /api/public/vehicle (Meon Vahan RC lookup)
+app.use('/api/app/ota', require('./routes/appOta')); // self-hosted OTA updates for the Capacitor app's web bundle
 
 app.use((req, res) => res.status(404).json({ error: 'Not found' }));
 // eslint-disable-next-line no-unused-vars

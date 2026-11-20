@@ -90,6 +90,9 @@ const PERMISSIONS = {
   // Proposal process 3: hiring manager / Team Lead request a transfer or exit; Central HR completes it.
   'requests.raise':        ['reporting_manager', 'site_hr', 'central_hr'],
   'requests.view':         ['reporting_manager', 'site_hr', 'central_hr', 'location_head'],
+  // Publishing a new OTA bundle for the worker/HR app (see src/routes/appOta.js) —
+  // this is a release action, not worker data, so it's scoped like masters/users.
+  'app.ota_publish':       ['system_admin'],
 };
 
 // Super Admin: every permission, by construction, so it can never drift out of sync as
