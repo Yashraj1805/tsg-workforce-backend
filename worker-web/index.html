@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="viewport-fit=cover, width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="color-scheme" content="light" />
+  <!-- Defence in depth for the HR portal: no remote scripts/objects/frames ever; images
+       only local or data:/blob: (photos); the API host is set at runtime so connect-src
+       stays open. Inline handlers are still used by the templates, hence 'unsafe-inline'. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://basemaps.cartocdn.com; font-src 'self' data:; media-src 'self' blob: data:; connect-src *; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'self'" />
+  <title>TSG Workforce (Pilot)</title>
+  <!-- PWA / "Add to Home Screen" - lets this same bundle run straight from Safari on iOS
+       with no App Store, signing, or Mac involved (Harpreet, 2026-12-01). No-op in the
+       native Capacitor shell. -->
+  <link rel="manifest" href="manifest.json" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="TSG Workforce" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <link rel="stylesheet" href="vendor/fonts/fonts.css" />
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app"></div>
+  <div class="grain" aria-hidden="true"></div>
+  <script src="vendor/leaflet/leaflet.js"></script>
+  <script src="i18n.js"></script>
+  <script src="calc.js"></script>
+  <script src="api.js"></script>
+  <script src="native-bundle.js"></script>
+  <script src="app.js"></script>
+  <script src="dashboards.js"></script>
+</body>
+</html>

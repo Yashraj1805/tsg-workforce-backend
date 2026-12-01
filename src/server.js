@@ -92,6 +92,37 @@ app.get('/', (req, res) => res.redirect('/admin/'));
 app.use('/admin', express.static(ADMIN_DIR));
 app.get(/^\/admin\/.*/, (req, res) => res.sendFile(path.join(ADMIN_DIR, 'index.html')));
 
+// Worker PWA: the exact same Capacitor web bundle as the phone app (synced in by
+// scripts/sync-worker-web.js from tsg-workforce-pilot/www), served so an iPhone can use
+// it straight from Safari - "Add to Home Screen" - with no App Store, code signing, or
+// Mac involved (Harpreet, 2026-12-01: no budget for iOS signing/devices). Same-origin,
+// so it needs no CORS either.
+// Its UI is built on inline onclick="..." attributes throughout (fine inside the native
+// app, which loads from a capacitor:// origin with no HTTP response headers at all - only
+// the page's own <meta> CSP applies there). Served over plain HTTP here, the global
+// helmet() above also sends a Content-Security-Policy *header*, and a page under two CSPs
+// (header + meta) is held to their intersection - helmet's secure default blocks inline
+// handlers via script-src-attr 'none' regardless of what the meta tag allows, breaking
+// every onclick in the app. This override replaces that header, for this path only, with
+// the same policy the page's own <meta> tag already declares (www/index.html) - matching
+// the native app's effective security posture instead of weakening the rest of the site.
+const WORKER_WEB_DIR = path.join(__dirname, '../worker-web');
+const workerCsp = helmet({
+  contentSecurityPolicy: {
+    directives: {
+      ...helmet.contentSecurityPolicy.getDefaultDirectives(),
+      'script-src': ["'self'", "'unsafe-inline'"],
+      'script-src-attr': ["'self'", "'unsafe-inline'"],
+      'style-src': ["'self'", "'unsafe-inline'"],
+      'img-src': ["'self'", 'data:', 'blob:', 'https://basemaps.cartocdn.com'],
+      'media-src': ["'self'", 'blob:', 'data:'],
+      'connect-src': ['*'],
+    },
+  },
+});
+app.use('/worker', workerCsp, express.static(WORKER_WEB_DIR));
+app.get(/^\/worker\/.*/, workerCsp, (req, res) => res.sendFile(path.join(WORKER_WEB_DIR, 'index.html')));
+
 app.use('/api/auth', require('./routes/auth'));
 app.use('/api/workers', require('./routes/workers'));
 app.use('/api/kyc', require('./routes/kyc'));
