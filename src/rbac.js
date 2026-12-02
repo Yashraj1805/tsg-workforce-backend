@@ -63,7 +63,12 @@ const PERMISSIONS = {
   'regularisations.read':  ['reporting_manager', 'site_hr', 'central_hr', 'location_head', 'mis_finance'],
   'regularisations.raise': ['site_hr', 'central_hr'],
   'regularisations.decide':['central_hr'],             // maker != checker still enforced on top
-  'masters.write':         ['system_admin'],
+  // Admin department also adds/edits Vendors (not just Sites/Jobs) - that's literally
+  // part of their job, onboarding a new vendor/agency (Harpreet, 2026-11-21).
+  'masters.write':         ['system_admin', 'admin'],
+  // Read-only vendor visibility for Central HR (Harpreet, 2026-12-02: HR should be able
+  // to see a vendor System Admin/Admin just added, without being able to add/edit one).
+  'masters.read':          ['central_hr'],
   'users.manage':          ['system_admin'],
   'audit.read':            ['central_hr', 'security', 'system_admin'],
   // R16 vendor bill check: Finance enters invoice days; vendor coordinators see their own

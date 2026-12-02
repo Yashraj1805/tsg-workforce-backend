@@ -179,7 +179,7 @@ const NAV = [
   { key: 'vendor-bill', label: 'Vendor Bill', perms: ['billing.read'], icon: 'rupee' },
   { key: 'reports', label: 'Reports', perms: ['reports.read'], icon: 'download' },
   { key: 'ask-ai', label: 'Ask AI', perms: ['reports.read'], icon: 'sparkle' },
-  { key: 'masters', label: 'Vendors / Sites / Jobs', perms: ['masters.write'], icon: 'building' },
+  { key: 'masters', label: 'Vendors / Sites / Jobs', anyPerms: ['masters.write', 'masters.read'], icon: 'building' },
   { key: 'kiosks', label: 'Gate Tablets', perms: ['kiosks.manage'], icon: 'camera' },
   { key: 'emails', label: 'Automatic Emails', perms: ['emails.manage'], icon: 'mail' },
   { key: 'audit', label: 'Audit Log', perms: ['audit.read'], icon: 'list' },
@@ -1385,6 +1385,12 @@ async function renderAskAi(content) {
 
 // ---- Masters: Vendors / Sites / Jobs (System Admin) ----
 async function renderMasters(content, tab) {
+  // Central HR has masters.read, not masters.write: view-only vendor list, no Sites/Jobs
+  // tabs (those are setup, not HR's job) and no Add/Edit controls (Harpreet, 2026-12-02).
+  if (!state.permissions.includes('masters.write')) {
+    content.innerHTML = `<h2>Vendors</h2><div id="mastersBody" style="margin-top:16px"></div>`;
+    return renderVendorsTab(document.getElementById('mastersBody'), true);
+  }
   tab = tab || 'vendors';
   content.innerHTML = `
     <h2>Vendors / Sites / Jobs</h2>
@@ -1396,21 +1402,22 @@ async function renderMasters(content, tab) {
     <div id="mastersBody" style="margin-top:16px"></div>`;
   content.querySelectorAll('button[data-tab]').forEach(b => b.onclick = () => renderMasters(content, b.dataset.tab));
   const body = document.getElementById('mastersBody');
-  if (tab === 'vendors') return renderVendorsTab(body);
+  if (tab === 'vendors') return renderVendorsTab(body, false);
   if (tab === 'locations') return renderLocationsTab(body);
   return renderJobsTab(body);
 }
-async function renderVendorsTab(body) {
-  body.innerHTML = `<div class="actions-row" style="margin-bottom:12px"><button class="btn primary small" id="addVendor">+ Add vendor</button></div>
-    <div class="table-wrap"><table class="data"><thead><tr><th>Name</th><th>GSTIN</th><th>Contact</th><th>Phone</th><th>Status</th><th></th></tr></thead><tbody id="vList"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody></table></div>`;
+async function renderVendorsTab(body, readOnly) {
+  const cols = readOnly ? 5 : 6;
+  body.innerHTML = `<div class="actions-row" style="margin-bottom:12px">${readOnly ? '' : '<button class="btn primary small" id="addVendor">+ Add vendor</button>'}</div>
+    <div class="table-wrap"><table class="data"><thead><tr><th>Name</th><th>GSTIN</th><th>Contact</th><th>Phone</th><th>Status</th>${readOnly ? '' : '<th></th>'}</tr></thead><tbody id="vList"><tr><td colspan="${cols}" class="empty">Loading…</td></tr></tbody></table></div>`;
   async function load() {
     try {
       const rows = await api('/vendors');
-      document.getElementById('vList').innerHTML = rows.map(v => `<tr><td>${esc(v.name)}</td><td>${esc(v.gstin || '—')}</td><td>${esc(v.contact_person || '—')}</td><td>${esc(v.phone || '—')}</td><td>${badge(v.status)}</td><td><button class="btn secondary small" data-edit="${esc(v.id)}">Edit</button></td></tr>`).join('') || emptyRow(6, 'No vendors yet');
-      document.querySelectorAll('#vList button[data-edit]').forEach(b => b.onclick = () => openVendorForm(rows.find(v => v.id === b.dataset.edit), load));
-    } catch (e) { document.getElementById('vList').innerHTML = emptyRow(6, e.message); }
+      document.getElementById('vList').innerHTML = rows.map(v => `<tr><td>${esc(v.name)}</td><td>${esc(v.gstin || '—')}</td><td>${esc(v.contact_person || '—')}</td><td>${esc(v.phone || '—')}</td><td>${badge(v.status)}</td>${readOnly ? '' : `<td><button class="btn secondary small" data-edit="${esc(v.id)}">Edit</button></td>`}</tr>`).join('') || emptyRow(cols, 'No vendors yet');
+      if (!readOnly) document.querySelectorAll('#vList button[data-edit]').forEach(b => b.onclick = () => openVendorForm(rows.find(v => v.id === b.dataset.edit), load));
+    } catch (e) { document.getElementById('vList').innerHTML = emptyRow(cols, e.message); }
   }
-  document.getElementById('addVendor').onclick = () => openVendorForm(null, load);
+  if (!readOnly) document.getElementById('addVendor').onclick = () => openVendorForm(null, load);
   load();
 }
 function openVendorForm(v, onChange) {
