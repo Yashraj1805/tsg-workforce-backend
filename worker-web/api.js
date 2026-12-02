@@ -12,7 +12,17 @@ const DEVICE_ID_KEY = 'tsg_device_id';
 // Wi-Fi during development) — that override is what's stored in localStorage.
 const DEFAULT_API_BASE = 'https://tsg-workforce-backend-production.up.railway.app';
 function getApiBase() {
-  return (localStorage.getItem(API_BASE_KEY) || DEFAULT_API_BASE).replace(/\/$/, '');
+  const override = localStorage.getItem(API_BASE_KEY);
+  if (override) return override.replace(/\/$/, '');
+  // Worker PWA (/worker, served by this same backend): call the current origin instead of
+  // the hardcoded Railway URL, same as /admin - same-origin needs no CORS at all. A custom
+  // domain (manpower.thesachdevgroup.com) pointed at the hardcoded absolute URL would be a
+  // cross-origin fetch the backend's CORS (closed by default) rejects (Harpreet, 2026-12-02).
+  // The native shell loads from a capacitor:// (or webview-local https://localhost) origin
+  // with no real server behind it, so it always needs the absolute URL - never this branch.
+  const isNative = typeof window !== 'undefined' && window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform();
+  if (!isNative && typeof window !== 'undefined' && /^https?:$/.test(window.location.protocol)) return '';
+  return DEFAULT_API_BASE;
 }
 function setApiBase(url) {
   localStorage.setItem(API_BASE_KEY, (url || '').trim().replace(/\/$/, ''));
