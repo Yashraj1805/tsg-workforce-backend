@@ -21,7 +21,9 @@ function getApiBase() {
   // The native shell loads from a capacitor:// (or webview-local https://localhost) origin
   // with no real server behind it, so it always needs the absolute URL - never this branch.
   const isNative = typeof window !== 'undefined' && window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform();
-  if (!isNative && typeof window !== 'undefined' && /^https?:$/.test(window.location.protocol)) return '';
+  // Return the real origin, not '' - an empty string is falsy, and app.js's router sends
+  // any falsy getApiBase() to the "Server settings" screen (it means "not configured yet").
+  if (!isNative && typeof window !== 'undefined' && /^https?:$/.test(window.location.protocol)) return window.location.origin;
   return DEFAULT_API_BASE;
 }
 function setApiBase(url) {
