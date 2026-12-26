@@ -5,8 +5,8 @@
 // last 4 digits of their mobile, taps their own photo, and looks at the camera. The punch
 // then goes through the same server checks as a phone punch (evaluatePunch) with two
 // differences: no personal-phone binding (it's the site's tablet) and the face must
-// positively match — it's the only proof of who is punching. The tablet's own GPS must be
-// inside its site, and only that site's workers can punch there.
+// positively match — it's the only proof of who is punching. The paired tablet is tied
+// to its configured site, and only that site's workers can punch there.
 const express = require('express');
 const crypto = require('node:crypto');
 const { db, addAudit } = require('../db');
@@ -105,16 +105,40 @@ router.get('/kiosk/candidates', requireKiosk, (req, res) => {
 router.post('/kiosk/punch', requireKiosk, async (req, res) => {
   const b = req.body || {};
   // No lat/lng: the tablet is bound to its site (evaluatePunch uses the site's position).
-  if (!b.selfieDataUrl || !b.workerId) return res.status(400).json({ error: 'workerId and selfieDataUrl are required' });
+  if (typeof b.workerId !== 'string' || !b.workerId || typeof b.selfieDataUrl !== 'string' || !b.selfieDataUrl) {
+    return res.status(400).json({ error: 'workerId and selfieDataUrl are required' });
+  }
+  if (b.type !== undefined && b.type !== 'in' && b.type !== 'out') return res.status(400).json({ error: 'type must be "in" or "out"' });
   const bad = checkImages(b, { selfieDataUrl: 'selfie', livenessFrameDataUrl: 'frame' }); if (bad) return res.status(bad.status).json({ error: bad.error });
   const w = db.prepare('SELECT * FROM workers WHERE id = ?').get(b.workerId);
   if (!w || w.status !== 'approved') return res.status(404).json({ error: 'Worker not found or not approved' });
   if (w.location_id !== req.kiosk.location_id) return res.status(403).json({ error: 'This gate tablet is for another site' });
-  const done = db.prepare(`SELECT type FROM punches WHERE worker_id = ? AND result = 'ok' AND ${sqlDay('ts')} = ?`).all(w.id, today()).map(p => p.type);
-  const type = done.includes('in') ? 'out' : 'in';
-  const r = await evaluatePunch(w, { ...b, type, deviceId: req.kiosk.device_id }, Date.now(), { kiosk: req.kiosk });
-  if (!r.ok) return res.status(r.status).json(r.body);
-  res.json({ ok: true, worker: (w.name || '').split(/\s+/)[0], ...r.punch });
+  // Key the capture independently of direction so even older tablets can safely resend it.
+  const clientId = 'kiosk:' + crypto.createHash('sha256')
+    .update(JSON.stringify([req.kiosk.id, w.id, b.selfieDataUrl])).digest('hex');
+  const firstName = (w.name || '').split(/\s+/)[0];
+  const savedPunch = `
+    SELECT p.id, p.type, p.ts, p.distance_m AS distanceM, p.accuracy, l.name AS location
+    FROM punches p LEFT JOIN locations l ON l.id = p.location_id
+    WHERE p.worker_id = ? AND p.result = 'ok'`;
+  const findSaved = () => db.prepare(`${savedPunch} AND p.client_id = ?`).get(w.id, clientId);
+  const reply = punch => res.json({ ok: true, worker: firstName, ...punch });
+  const saved = findSaved() || db.prepare(`
+    ${savedPunch} AND p.device_id = ? AND p.client_id IS NULL
+      AND p.face_match_note LIKE '[gate tablet %' AND p.selfie_data_url = ?
+    ORDER BY p.ts DESC LIMIT 1
+  `).get(w.id, req.kiosk.device_id, b.selfieDataUrl);
+  if (saved) return reply(saved);
+
+  const ts = Date.now();
+  const type = b.type || (db.prepare(`
+    SELECT 1 FROM punches WHERE worker_id = ? AND type = 'in' AND result = 'ok' AND ${sqlDay('ts')} = ${sqlDay('?')}
+  `).get(w.id, ts) ? 'out' : 'in');
+  const r = await evaluatePunch(w, { ...b, type, deviceId: req.kiosk.device_id }, ts, { kiosk: req.kiosk, kioskClientId: clientId });
+  if (r.ok) return reply(r.punch);
+  const concurrent = findSaved();
+  if (concurrent) return reply(concurrent);
+  res.status(r.status).json(r.body);
 });
 
 module.exports = router;

@@ -14,21 +14,34 @@ function publicUser(u) { if (!u) return u; const { password_hash, ...rest } = u;
 function getUser(id) { return publicUser(db.prepare('SELECT * FROM hr_users WHERE id = ?').get(id)); }
 
 // Checks the role's scope column is filled in with something that exists, and returns
-// the {locationId, vendorId} to store — the column the role doesn't use is cleared, so a
-// user's row never carries a stale scope from a previous role.
-function resolveScope(role, locationId, vendorId) {
+// the {locationId, vendorId, jobId} to store — the columns the role doesn't use are
+// cleared, so a user's row never carries a stale scope from a previous role.
+function resolveScope(role, locationId, vendorId, jobId) {
   const scope = ROLE_SCOPE[role];
   if (scope === 'location') {
     if (!locationId) return { error: `${ROLES[role]} must be assigned a location` };
     if (!db.prepare('SELECT 1 FROM locations WHERE id = ?').get(locationId)) return { error: 'Selected location does not exist' };
-    return { locationId, vendorId: null };
+    return { locationId, vendorId: null, jobId: null };
+  }
+  // Team Lead: either a site or a department, never both (2026-12-04 — see rbac.js).
+  if (scope === 'location_or_job') {
+    if (locationId && jobId) return { error: `${ROLES[role]} must be assigned either a site or a department, not both` };
+    if (locationId) {
+      if (!db.prepare('SELECT 1 FROM locations WHERE id = ?').get(locationId)) return { error: 'Selected location does not exist' };
+      return { locationId, vendorId: null, jobId: null };
+    }
+    if (jobId) {
+      if (!db.prepare('SELECT 1 FROM jobs WHERE id = ?').get(jobId)) return { error: 'Selected department does not exist' };
+      return { locationId: null, vendorId: null, jobId };
+    }
+    return { error: `${ROLES[role]} must be assigned either a site or a department` };
   }
   if (scope === 'vendor') {
     if (!vendorId) return { error: `${ROLES[role]} must be assigned a vendor` };
     if (!db.prepare('SELECT 1 FROM vendors WHERE id = ?').get(vendorId)) return { error: 'Selected vendor does not exist' };
-    return { locationId: null, vendorId };
+    return { locationId: null, vendorId, jobId: null };
   }
-  return { locationId: null, vendorId: null };
+  return { locationId: null, vendorId: null, jobId: null };
 }
 
 router.get('/roles', requirePermission('users.manage'), (req, res) => {
@@ -45,7 +58,7 @@ router.get('/suggest-password', requirePermission('users.manage'), (req, res) =>
 });
 
 router.post('/', requirePermission('users.manage'), (req, res) => {
-  const { email, name, role, locationId, vendorId, phone, password } = req.body || {};
+  const { email, name, role, locationId, vendorId, jobId, phone, password } = req.body || {};
   if (phone && !/^\d{10}$/.test(phone)) return res.status(400).json({ error: 'Phone must be a 10-digit mobile number' });
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email || '')) return res.status(400).json({ error: 'Valid email required' });
   if (!name) return res.status(400).json({ error: 'name is required' });
@@ -53,13 +66,13 @@ router.post('/', requirePermission('users.manage'), (req, res) => {
   const badPw = validatePassword(password);
   if (badPw) return res.status(400).json({ error: badPw });
   if (db.prepare('SELECT 1 FROM hr_users WHERE lower(email) = lower(?)').get(email)) return res.status(409).json({ error: 'A user with this email already exists' });
-  const scope = resolveScope(role, locationId, vendorId);
+  const scope = resolveScope(role, locationId, vendorId, jobId);
   if (scope.error) return res.status(400).json({ error: scope.error });
 
   const id = crypto.randomUUID();
-  db.prepare('INSERT INTO hr_users (id, email, name, role, location_id, vendor_id, phone, status, created_at, password_hash, must_change_password) VALUES (?,?,?,?,?,?,?,?,?,?,1)')
-    .run(id, email.trim(), name.trim(), role, scope.locationId, scope.vendorId, phone || null, 'active', Date.now(), hashPassword(password));
-  addAudit(req.user.email, 'add_admin_user', `${email} as ${role}${scope.locationId ? ` @location ${scope.locationId}` : ''}${scope.vendorId ? ` @vendor ${scope.vendorId}` : ''} (temporary password set)`);
+  db.prepare('INSERT INTO hr_users (id, email, name, role, location_id, vendor_id, job_id, phone, status, created_at, password_hash, must_change_password) VALUES (?,?,?,?,?,?,?,?,?,?,?,1)')
+    .run(id, email.trim(), name.trim(), role, scope.locationId, scope.vendorId, scope.jobId, phone || null, 'active', Date.now(), hashPassword(password));
+  addAudit(req.user.email, 'add_admin_user', `${email} as ${role}${scope.locationId ? ` @location ${scope.locationId}` : ''}${scope.vendorId ? ` @vendor ${scope.vendorId}` : ''}${scope.jobId ? ` @department ${scope.jobId}` : ''} (temporary password set)`);
   res.status(201).json(getUser(id));
 });
 
@@ -90,18 +103,22 @@ router.put('/:id', requirePermission('users.manage'), (req, res) => {
   if (u.id === req.user.id && (role !== u.role || status !== 'active')) {
     return res.status(400).json({ error: 'You cannot change your own role or deactivate yourself — ask another System Admin' });
   }
-  const scope = resolveScope(role, body.locationId !== undefined ? body.locationId : u.location_id, body.vendorId !== undefined ? body.vendorId : u.vendor_id);
+  const scope = resolveScope(role,
+    body.locationId !== undefined ? body.locationId : u.location_id,
+    body.vendorId !== undefined ? body.vendorId : u.vendor_id,
+    body.jobId !== undefined ? body.jobId : u.job_id);
   if (scope.error) return res.status(400).json({ error: scope.error });
 
   if (body.phone && !/^\d{10}$/.test(body.phone)) return res.status(400).json({ error: 'Phone must be a 10-digit mobile number' });
   const phone = body.phone !== undefined ? (body.phone || null) : u.phone;
-  db.prepare('UPDATE hr_users SET name = ?, role = ?, location_id = ?, vendor_id = ?, status = ?, phone = ? WHERE id = ?')
-    .run((body.name || u.name).trim(), role, scope.locationId, scope.vendorId, status, phone, u.id);
+  db.prepare('UPDATE hr_users SET name = ?, role = ?, location_id = ?, vendor_id = ?, job_id = ?, status = ?, phone = ? WHERE id = ?')
+    .run((body.name || u.name).trim(), role, scope.locationId, scope.vendorId, scope.jobId, status, phone, u.id);
   const changes = [];
   if (role !== u.role) changes.push(`role ${u.role} -> ${role}`);
   if (status !== u.status) changes.push(`status ${u.status} -> ${status}`);
   if (scope.locationId !== u.location_id) changes.push(`location ${u.location_id || '-'} -> ${scope.locationId || '-'}`);
   if (scope.vendorId !== u.vendor_id) changes.push(`vendor ${u.vendor_id || '-'} -> ${scope.vendorId || '-'}`);
+  if (scope.jobId !== u.job_id) changes.push(`department ${u.job_id || '-'} -> ${scope.jobId || '-'}`);
   addAudit(req.user.email, 'edit_admin_user', `${u.email}: ${changes.join(', ') || 'no changes'}`);
   res.json(getUser(u.id));
 });

@@ -32,7 +32,11 @@ const ROLES = {
 // column is empty sees no workers at all (fail closed), rather than everyone.
 const ROLE_SCOPE = {
   reporting_manager: 'manager',   // workers.reporting_manager_email = user's email
-  site_hr: 'location',            // workers.location_id = user's location_id
+  // Team Lead: either one site (workers.location_id) or, since 2026-12-04 (Harpreet:
+  // "IT ka TL", "driver ka TL", "washing ka TL" — one TL per department, not per site),
+  // one department (workers.job_id) across every site and vendor. Exactly one of the two
+  // is set per user — see resolveScope() in routes/users.js.
+  site_hr: 'location_or_job',
   location_head: 'location',
   vendor_coordinator: 'vendor',   // workers.vendor_id = user's vendor_id
   central_hr: 'all',
@@ -57,9 +61,13 @@ const ROLE_SCOPE = {
 const PERMISSIONS = {
   'workers.read':          ['reporting_manager', 'site_hr', 'central_hr', 'location_head', 'vendor_coordinator', 'mis_finance', 'admin'],
   'workers.first_approve': ['admin'],                  // first check ('pending_admin' -> 'pending')
-  'workers.approve':       ['central_hr'],             // final approve ('pending' -> 'approved') / send back / reject
+  // 2026-12-18 (Harpreet): Admin department should also be able to carry out the final
+  // verification/approve step itself, not just the first check — so this is no longer
+  // central_hr-only.
+  'workers.approve':       ['central_hr', 'admin'],    // final approve ('pending' -> 'approved') / send back / reject
   'workers.manage':        ['central_hr'],             // transfer / exit / blacklist
   'punches.read':          ['reporting_manager', 'site_hr', 'central_hr', 'location_head', 'vendor_coordinator', 'mis_finance', 'security'],
+  'punches.assist_in':     ['site_hr'],
   'regularisations.read':  ['reporting_manager', 'site_hr', 'central_hr', 'location_head', 'mis_finance'],
   'regularisations.raise': ['site_hr', 'central_hr'],
   'regularisations.decide':['central_hr'],             // maker != checker still enforced on top
@@ -86,8 +94,8 @@ const PERMISSIONS = {
   // worker ever opens the app; the worker then only has to log in and clear KYC — never
   // self-register from scratch. Punch-in still waits on approval (Aadhaar+PAN verified),
   // same gate as every other path — this only skips the initial blank-form step.
-  // system_admin included so one bulk-import run (masters + people) needs only one login.
   'workers.create_direct': ['site_hr', 'central_hr', 'system_admin'],
+  'workers.bulk_import':   ['site_hr', 'central_hr', 'system_admin', 'admin'],
   // Proposal: "No HR approval, no entry. Security at the gate checks the portal."
   'workers.gatecheck':     ['security', 'site_hr', 'central_hr', 'location_head'],
   // R20 gate tablets: set up / pair / retire a site's kiosk.
@@ -124,6 +132,8 @@ function workerScopeSql(user, alias = 'workers') {
   const scope = ROLE_SCOPE[user.role];
   if (scope === 'all') return { sql: '1=1', args: [] };
   if (scope === 'location' && user.location_id) return { sql: `${alias}.location_id = ?`, args: [user.location_id] };
+  if (scope === 'location_or_job' && user.job_id) return { sql: `${alias}.job_id = ?`, args: [user.job_id] };
+  if (scope === 'location_or_job' && user.location_id) return { sql: `${alias}.location_id = ?`, args: [user.location_id] };
   if (scope === 'vendor' && user.vendor_id) return { sql: `${alias}.vendor_id = ?`, args: [user.vendor_id] };
   if (scope === 'manager' && user.email) return { sql: `lower(${alias}.reporting_manager_email) = ?`, args: [user.email.toLowerCase()] };
   return { sql: '0=1', args: [] };

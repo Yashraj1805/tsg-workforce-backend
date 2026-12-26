@@ -47,11 +47,10 @@ function readVendor(body, existing) {
     contact_pan_name: pick('contactPanName', 'contact_pan_name'),
     contact_pan_tamper_note: pick('contactPanTamperNote', 'contact_pan_tamper_note'),
     // Never taken from the client (unlike the other KYC fields above, which are only
-    // ever OCR/QR-parse output, not a trust claim) — the worker-KYC pattern in kyc.js
-    // only sets *_verified after a real setu.verifyPan() call on the server, and vendor
-    // contact KYC follows the same rule: this stays whatever it already was (0 on
-    // create) and only /vendor-kyc/pan-verify below can flip it to 1, by writing
-    // straight to the DB after its own successful Setu check.
+    // ever OCR/QR-parse output, not a trust claim) — this stays whatever it already was
+    // (0 on create). /vendor-kyc/pan-verify below has no automated check to flip it with
+    // any more (2026-11-28 — see kycProvider.js), so it now only ever moves via a
+    // DigiLocker import (line ~79) or a manual server-side correction.
     contact_pan_verified: existing ? existing.contact_pan_verified : 0,
     contact_aadhaar_masked: pick('contactAadhaarMasked', 'contact_aadhaar_masked'),
     contact_aadhaar_key: pick('contactAadhaarKey', 'contact_aadhaar_key'),
@@ -241,33 +240,16 @@ function acceptVendorAadhaarQr(req, res, qrText) {
   });
 }
 
-// PAN authenticity check against the issuer (via Setu) — separate from the OCR step
-// above, same as worker KYC. Gracefully degrades until real Setu credentials exist.
-// `vendorId`, if given, persists the verified flag straight to that vendor's row here
-// on the server — contact_pan_verified is never accepted from the client (readVendor
-// above), precisely so it can only ever become true through this real check.
+// Standalone PAN authenticity check has no automated provider (Harpreet, 2026-11-28:
+// "setu hata do, meon se hi karna h proper" — see kycProvider.js: Meon never returns PAN
+// outside a DigiLocker consent, which a vendor contact never goes through, and Setu's
+// sandbox was unreliable). Always 503s now; the OCR-read PAN is saved as unverified and a
+// System Admin/HR confirms it by eye the same way as worker KYC (routes/workers.js'
+// /:id/verify-pan), not through this route.
 router.post('/vendor-kyc/pan-verify', requirePermission('masters.write'), async (req, res) => {
   const pan = ((req.body || {}).pan || '').toUpperCase();
-  const aadhaarName = (req.body || {}).aadhaarName || null;
-  const vendorId = (req.body || {}).vendorId || null;
   if (!PAN_RE.test(pan)) return res.status(400).json({ error: 'Enter a valid PAN, e.g. ABCDE1234F' });
-  if (!setu.panApiConfigured()) return res.status(503).json({ error: 'Standalone PAN verification API is not enabled yet - the OCR-read PAN is saved as unverified for now', panApiUnavailable: true });
-  try {
-    const result = await setu.verifyPan(pan);
-    if (result.verification !== 'success') return res.status(422).json({ error: result.message || 'PAN verification failed', raw: result });
-    if (aadhaarName && result.data.full_name && !namesMatch(aadhaarName, result.data.full_name)) {
-      return res.status(422).json({ error: `PAN name "${result.data.full_name}" does not match Aadhaar name "${aadhaarName}"`, panName: result.data.full_name });
-    }
-    const hit = checkDocument('pan_number', pan, '');
-    if (hit) addAudit(req.auth.email, 'vendor_kyc_flag', `Vendor contact PAN ${hit.audit} (not blocked — vendor contact, not a worker registration)`);
-    if (vendorId) {
-      db.prepare('UPDATE vendors SET contact_pan_verified = 1 WHERE id = ?').run(vendorId);
-      addAudit(req.auth.email, 'vendor_pan_verified', `${pan.slice(0, 5)}XXXX${pan.slice(-1)} for vendor ${vendorId}`);
-    }
-    res.json({ verified: true, fullName: result.data.full_name || null, warning: hit ? `This PAN ${hit.kind === 'blacklisted' ? 'belongs to a blacklisted worker' : 'is already registered to a worker'} — ${hit.audit}` : null });
-  } catch (e) {
-    res.status(502).json({ error: e.message });
-  }
+  return res.status(503).json({ error: 'Standalone PAN verification is not available - the OCR-read PAN is saved as unverified; confirm it by eye instead', panApiUnavailable: true });
 });
 
 // ---- Jobs (BRD §10 screen 8: "One choice. The list is set by admin.") ----

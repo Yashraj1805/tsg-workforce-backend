@@ -162,6 +162,7 @@ function renderSiteHrDashboard() {
       renderShell(`
         ${dashHero({ title: esc(site), pct: pctOf(d) })}
         ${dashActions([
+          hasPerm('punches.assist_in') && { icon: 'camera', label: 'Assist punch-in', onclick: "location.hash='#/hr/assist-punch';render()" },
           hasPerm('workers.register_assisted') && { icon: 'user', label: 'Register worker', onclick: "location.hash='#/hr/assist';render()" },
           { icon: 'shield', label: 'Gate check', onclick: "location.hash='#/hr/gate';render()" },
           { icon: 'calendar', label: 'Attendance', onclick: "location.hash='#/hr/attendance';render()" },

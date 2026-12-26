@@ -2,7 +2,7 @@ const express = require('express');
 const crypto = require('node:crypto');
 const { db, addAudit } = require('../db');
 const { requireAuth, requirePermission } = require('../middleware/auth');
-const { workerIdScopeSql, PUNCH_RESULT_RESTRICTION } = require('../rbac');
+const { workerScopeSql, workerIdScopeSql, PUNCH_RESULT_RESTRICTION } = require('../rbac');
 const { haversineMeters } = require('../services/geo');
 const gemini = require('../services/geminiClient');
 const { sqlDay } = require('../services/time');
@@ -61,21 +61,33 @@ async function evaluatePunch(w, input, ts, opts = {}) {
     return { ok: false, status, body: { error, blocked: true, reason, distanceM, accuracy }, punchId };
   };
 
-  const loc = db.prepare('SELECT * FROM locations WHERE id = ?').get(w.location_id);
-  if (!loc) return { ok: false, status: 400, body: { error: 'Worker has no assigned location — ask HR to fix this in the worker record' } };
+  const homeLoc = db.prepare('SELECT * FROM locations WHERE id = ?').get(w.location_id);
+  if (!homeLoc) return { ok: false, status: 400, body: { error: 'Worker has no assigned location — ask HR to fix this in the worker record' } };
   // A paired gate tablet is bound to its site and never moves, so its position is the
   // site's; it sends no GPS, and the phone-only checks below (fake GPS, teleport, same
   // spot, accuracy, geofence) don't apply to it. Running them on a fixed tablet flagged
   // every gate punch as "same coordinates as another day" and e-mailed Security each time.
   const atGate = !!opts.kiosk;
-  const { lat, lng } = atGate ? { lat: loc.lat, lng: loc.lng } : input;
+  const assistedBy = opts.assistedBy;
+  const { lat, lng } = atGate ? { lat: homeLoc.lat, lng: homeLoc.lng } : input;
   const accuracy = atGate ? null : input.accuracy;
-  const distanceM = atGate ? 0 : Math.round(haversineMeters(lat, lng, loc.lat, loc.lng));
+  // Roaming workers (2026-12-04, Harpreet: IT staff support every TSG site, not one fixed
+  // one) are geofenced against whichever registered location they're actually nearest to,
+  // not just their assigned home location — so they can punch in from any site, not only
+  // the one on their worker record.
+  let loc = homeLoc;
+  let distanceM = atGate ? 0 : Math.round(haversineMeters(lat, lng, homeLoc.lat, homeLoc.lng));
+  if (!atGate && w.roaming) {
+    for (const l of db.prepare('SELECT * FROM locations').all()) {
+      const d = Math.round(haversineMeters(lat, lng, l.lat, l.lng));
+      if (d < distanceM) { loc = l; distanceM = d; }
+    }
+  }
 
   // Device binding (R03: one phone per worker; change needs HR approval). Checked only
   // after lat/lng/accuracy above are set — block() closes over them, and this is the
   // earliest check that calls block(), so they must already be initialised by here.
-  if (!opts.kiosk && w.device_id && deviceId && w.device_id !== deviceId) {
+  if (!atGate && !assistedBy && w.device_id && deviceId && w.device_id !== deviceId) {
     return block('device_mismatch', 403, 'This device is not the one registered for this worker — ask HR to approve a device change');
   }
 
@@ -141,13 +153,13 @@ async function evaluatePunch(w, input, ts, opts = {}) {
   const refPhoto = w.reference_photo_url || w.aadhaar_photo_url;
   let faceMatchNote = null;
   let faceBorderline = false;
-  if (opts.kiosk) {
-    // R20 gate tablet: no personal phone to bind, so the face is the only proof of who is
-    // punching — it must positively match, and if it can't be checked the punch is refused.
-    if (!gemini.isConfigured() || !refPhoto) return { ok: false, status: 503, body: { error: 'Face check is not available on the gate tablet right now — punch on your phone or ask Team Lead' } };
+  if (atGate || assistedBy) {
+    // A shared device requires a positive identity check against a verified reference.
+    if (!gemini.isConfigured() || !refPhoto) return { ok: false, status: 503, body: { error: 'Face check is unavailable for this worker. Ask HR to check the verified reference photo.' } };
     const r = await gemini.compareFaces(refPhoto, selfieDataUrl);
     if (!r.ok) return { ok: false, status: 503, body: { error: 'Face check failed — try again' } };
-    const kNote = `[gate tablet ${opts.kiosk.name}] samePerson=${r.samePerson} confidence=${r.confidence} spoofSuspected=${r.spoofSuspected}: ${r.reason}`;
+    const actor = atGate ? `gate tablet ${opts.kiosk.name}` : `assisted by ${assistedBy}`;
+    const kNote = `[${actor}] samePerson=${r.samePerson} confidence=${r.confidence} spoofSuspected=${r.spoofSuspected}: ${r.reason}`;
     if (r.spoofSuspected) return block('spoof_suspected', 422, 'This looks like a photo of a photo or a screen — look at the camera', kNote, distanceM);
     if (!r.samePerson || r.confidence < 0.75) return block('face_mismatch', 422, 'Face did not match the selected worker', kNote, distanceM);
     faceMatchNote = kNote;
@@ -225,16 +237,22 @@ async function evaluatePunch(w, input, ts, opts = {}) {
     faceBorderline, integritySuspicious: !!integrityNote, offline: !!opts.offline, offlineDelayMin: opts.offlineDelayMin, livenessBorderline,
   });
 
-  // Bind the phone on first successful punch (R03).
-  if (!opts.kiosk && !w.device_id && deviceId) db.prepare('UPDATE workers SET device_id = ? WHERE id = ?').run(deviceId, w.id);
+  // Face checks await an external call. Another channel may have saved the same punch meanwhile.
+  const alreadySaved = db.prepare(`SELECT 1 FROM punches WHERE worker_id = ? AND type = ? AND result = 'ok' AND ${sqlDay('ts')} = ${sqlDay('?')}`).get(w.id, type, ts);
+  if (alreadySaved) return { ok: false, status: 409, body: { error: `Already punched ${type} today` } };
+  if (!atGate && !assistedBy && !w.device_id && deviceId) db.prepare('UPDATE workers SET device_id = ? WHERE id = ?').run(deviceId, w.id);
 
   const id = crypto.randomUUID();
   // vendor_id/location_id stamped at punch time so the vendor bill check (R16) bills the
-  // vendor the worker belonged to that day, even after a later transfer.
-  db.prepare(`INSERT INTO punches (id, worker_id, type, ts, lat, lng, accuracy, distance_m, selfie_data_url, result, reason, device_id, face_match_note, vendor_id, location_id, offline, risk_score, risk_reasons, created_at)
-              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-    .run(id, w.id, type, ts, lat, lng, accuracy || null, distanceM, selfieDataUrl, 'ok', null, deviceId || null, faceMatchNote, w.vendor_id, w.location_id, opts.offline ? 1 : 0, risk.score, risk.reasons.join(', ') || null, Date.now());
+  // vendor the worker belonged to that day, even after a later transfer. For a roaming
+  // worker this is the site they actually punched at (loc), not their home location.
+  const insert = db.prepare(`INSERT INTO punches (id, worker_id, type, ts, lat, lng, accuracy, distance_m, selfie_data_url, result, reason, device_id, face_match_note, vendor_id, location_id, offline, risk_score, risk_reasons, created_at, client_id)
+              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+              ON CONFLICT(client_id) WHERE client_id IS NOT NULL DO NOTHING`)
+    .run(id, w.id, type, ts, lat, lng, accuracy || null, distanceM, selfieDataUrl, 'ok', null, deviceId || null, faceMatchNote, w.vendor_id, loc.id, opts.offline ? 1 : 0, risk.score, risk.reasons.join(', ') || null, Date.now(), opts.kioskClientId || null);
+  if (!insert.changes) return { ok: false, status: 409, body: { error: 'This gate punch was already recorded' } };
   addAudit(w.mobile, 'punch_' + type, `${type.toUpperCase()} at ${new Date(ts).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false })} IST${opts.offline ? ' (offline, synced later)' : ''}${atGate ? ` at gate tablet ${opts.kiosk.name}` : `, ${distanceM}m from ${loc.name}`}`);
+  if (assistedBy) addAudit(assistedBy, 'assisted_punch_in', `Worker ${w.id}, punch ${id}, site ${loc.name}`);
   attachThumb(id, selfieDataUrl);
   return { ok: true, punch: { id, type, ts, distanceM, accuracy, location: loc.name } };
 }
@@ -256,6 +274,41 @@ router.post('/', requireAuth('worker'), async (req, res) => {
   if (w.status !== 'approved') return res.status(403).json({ error: `Cannot punch — registration status is "${w.status}", not approved (R07)` });
 
   const r = await evaluatePunch(w, req.body, Date.now()); // server time, never a client-supplied timestamp
+  if (!r.ok) return res.status(r.status).json(r.body);
+  res.json({ ok: true, ...r.punch });
+});
+
+router.get('/assisted-in/roster', requirePermission('punches.assist_in'), (req, res) => {
+  const scope = workerScopeSql(req.user, 'w');
+  const roster = db.prepare(`
+    SELECT w.id, w.name, substr(w.mobile, -4) AS mobile_last4, v.name AS vendor, l.name AS site,
+      COALESCE(NULLIF(w.reference_photo_url, ''), NULLIF(w.aadhaar_photo_url, '')) IS NOT NULL AS face_ready,
+      (SELECT MAX(p.ts) FROM punches p WHERE p.worker_id = w.id AND p.type = 'in'
+       AND p.result = 'ok' AND ${sqlDay('p.ts')} = ${sqlDay('?')}) AS punched_in_at
+    FROM workers w
+    LEFT JOIN vendors v ON v.id = w.vendor_id
+    LEFT JOIN locations l ON l.id = w.location_id
+    WHERE w.status = 'approved' AND w.blacklisted = 0 AND w.access_blocked = 0 AND ${scope.sql}
+    ORDER BY w.name COLLATE NOCASE, w.id
+  `).all(Date.now(), ...scope.args);
+  res.json(roster);
+});
+
+router.post('/assisted-in', requirePermission('punches.assist_in'), async (req, res) => {
+  const { workerId, lat, lng, accuracy, selfieDataUrl } = req.body || {};
+  if (typeof workerId !== 'string' || !workerId || !selfieDataUrl) return res.status(400).json({ error: 'Select a worker and capture their selfie' });
+  if (![lat, lng, accuracy].every(Number.isFinite) || Math.abs(lat) > 90 || Math.abs(lng) > 180 || accuracy <= 0) {
+    return res.status(400).json({ error: 'A current location with GPS accuracy is required' });
+  }
+  const bad = checkImages(req.body, IMAGE_SPEC);
+  if (bad) return res.status(bad.status).json({ error: bad.error });
+  const scope = workerScopeSql(req.user);
+  const w = db.prepare(`SELECT * FROM workers WHERE id = ? AND ${scope.sql}`).get(workerId, ...scope.args);
+  if (!w) return res.status(404).json({ error: 'Worker not found in your team' });
+  if (w.status !== 'approved' || w.blacklisted || w.access_blocked) {
+    return res.status(403).json({ error: 'This worker is not eligible to punch in' });
+  }
+  const r = await evaluatePunch(w, { type: 'in', lat, lng, accuracy, selfieDataUrl }, Date.now(), { assistedBy: req.user.email });
   if (!r.ok) return res.status(r.status).json(r.body);
   res.json({ ok: true, ...r.punch });
 });

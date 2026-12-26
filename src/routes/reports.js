@@ -3,7 +3,7 @@
 const express = require('express');
 const crypto = require('node:crypto');
 const { db, addAudit } = require('../db');
-const { requirePermission } = require('../middleware/auth');
+const { requirePermission, requireAnyPermission } = require('../middleware/auth');
 const { workerScopeSql, ROLE_SCOPE } = require('../rbac');
 const { systemDays, daysByVendor, isLocked } = require('../services/attendance');
 const reports = require('../services/reports');
@@ -100,8 +100,10 @@ router.get('/dashboard', requirePermission('reports.read'), (req, res) => {
   res.json(reports.dashboard(workerScopeSql(req.user, 'w'), readFilters(req.query), day));
 });
 
-// Brands / locations / vendors / jobs available as filters to this user.
-router.get('/filters', requirePermission('reports.read'), (req, res) => {
+// Brands / locations / vendors / jobs available as filters to this user. Also backs the
+// Workers-page filter dropdowns, so anyone with workers.read needs this too (e.g. Admin
+// department, who has workers.read but not reports.read) — not just reports.read roles.
+router.get('/filters', requireAnyPermission('reports.read', 'workers.read'), (req, res) => {
   const scope = workerScopeSql(req.user, 'w');
   const locs = db.prepare(`SELECT DISTINCT l.id, l.name, l.brand FROM workers w JOIN locations l ON l.id = w.location_id WHERE ${scope.sql} ORDER BY l.name`).all(...scope.args);
   const vendors = db.prepare(`SELECT DISTINCT v.id, v.name FROM workers w JOIN vendors v ON v.id = w.vendor_id WHERE ${scope.sql} ORDER BY v.name`).all(...scope.args);

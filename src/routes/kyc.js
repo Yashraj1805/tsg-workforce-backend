@@ -254,39 +254,43 @@ router.post('/pan/verify', requireAuth('worker'), requireConsent, async (req, re
 
   // Already verified through DigiLocker (Meon returns PAN with Aadhaar): the card the
   // worker photographed must be that same PAN.
-  const already = db.prepare('SELECT pan_number, pan_name, pan_verified FROM workers WHERE id = ?').get(req.auth.sub);
-  if (!setu.panApiConfigured() && already && already.pan_verified && already.pan_number) {
+  const already = db.prepare('SELECT * FROM workers WHERE id = ?').get(req.auth.sub);
+  if (already.pan_verified && already.pan_number) {
     if (already.pan_number !== pan) return res.status(422).json({ error: `This PAN card (${pan.slice(0, 5)}XXXX${pan.slice(-1)}) is not the PAN verified in DigiLocker - photograph your own PAN card` });
+    return res.json({ verified: true, fullName: already.pan_name, viaDigilocker: true, worker: already });
+  }
+
+  // DigiLocker/Meon usually returns PAN "masked" - the cardholder's name but not the full
+  // number (see /digilocker/:id/complete above). If that name matches this worker's
+  // Aadhaar/registered name, DigiLocker's own identity check plus the photographed card's
+  // number are already two independent proofs of ownership - no external PAN lookup
+  // required (Harpreet, 2026-11-28: "digilocker se kyu nahi le raha"). Workers who skipped
+  // DigiLocker entirely (already.pan_name empty) fall through to manual HR review below.
+  if (already.pan_name && (namesMatch(already.pan_name, already.name) || (already.aadhaar_name && namesMatch(already.pan_name, already.aadhaar_name)))) {
+    db.prepare('UPDATE workers SET pan_number = ?, pan_verified = 1 WHERE id = ?').run(pan, req.auth.sub);
+    addAudit(req.auth.mobile, 'pan_verified', `PAN verified via DigiLocker name match + card photo (Setu not used): ${pan.slice(0, 5)}XXXX${pan.slice(-1)}`);
+    const updated = db.prepare('SELECT * FROM workers WHERE id = ?').get(req.auth.sub);
+    if (updated.aadhaar_verified) db.prepare("UPDATE workers SET kyc_status = 'verified' WHERE id = ?").run(req.auth.sub);
     return res.json({ verified: true, fullName: already.pan_name, viaDigilocker: true, worker: db.prepare('SELECT * FROM workers WHERE id = ?').get(req.auth.sub) });
   }
-  if (!setu.panApiConfigured()) {
-    return res.status(503).json({ error: 'PAN is verified through DigiLocker in the previous step - complete DigiLocker (Aadhaar + PAN) first', panApiUnavailable: true });
-  }
 
-  try {
-    const result = await setu.verifyPan(pan);
-    if (result.verification !== 'success') {
-      return res.status(422).json({ error: result.message || 'PAN verification failed', raw: result });
-    }
-    const w = db.prepare('SELECT * FROM workers WHERE id = ?').get(req.auth.sub);
-    if (w.name && result.data.full_name && !namesMatch(w.name, result.data.full_name)) {
-      return res.status(422).json({ error: `PAN name "${result.data.full_name}" does not match registered name "${w.name}" (R05 requires a match)`, panName: result.data.full_name });
-    }
-    // BRD §10 screen 7: "Name must match Aadhaar".
-    if (w.aadhaar_name && result.data.full_name && !namesMatch(w.aadhaar_name, result.data.full_name)) {
-      return res.status(422).json({ error: `PAN name "${result.data.full_name}" does not match Aadhaar name "${w.aadhaar_name}" (R05)`, panName: result.data.full_name });
-    }
-    db.prepare('UPDATE workers SET pan_number = ?, pan_name = ?, pan_verified = 1 WHERE id = ?').run(pan, result.data.full_name || null, req.auth.sub);
-    addAudit(req.auth.mobile, 'pan_verified', `PAN verified: ${pan.slice(0, 5)}XXXX${pan.slice(-1)}`);
-
-    const updated = db.prepare('SELECT * FROM workers WHERE id = ?').get(req.auth.sub);
-    if (updated.aadhaar_verified && updated.pan_verified) {
-      db.prepare("UPDATE workers SET kyc_status = 'verified' WHERE id = ?").run(req.auth.sub);
-    }
-    res.json({ verified: true, fullName: result.data.full_name, worker: db.prepare('SELECT * FROM workers WHERE id = ?').get(req.auth.sub) });
-  } catch (e) {
-    res.status(502).json({ error: e.message });
+  // No automated provider can check this PAN (no DigiLocker consent behind it, or its
+  // name didn't match above) - see kycProvider.js. Save what was photographed/typed so HR
+  // can look at the PAN photo against the worker's Aadhaar name before approving, instead
+  // of leaving the worker stuck here; routes/workers.js' /me/submit only requires a PAN
+  // number to be on file (not pan_verified) for exactly this reason.
+  let nameMismatchNote = null;
+  if (already.pan_ocr_name) {
+    const matches = (already.name && namesMatch(already.name, already.pan_ocr_name)) || (already.aadhaar_name && namesMatch(already.aadhaar_name, already.pan_ocr_name));
+    if (!matches) nameMismatchNote = `OCR-read PAN name "${already.pan_ocr_name}" does not clearly match "${already.aadhaar_name || already.name}" - check closely`;
   }
+  db.prepare('UPDATE workers SET pan_number = ? WHERE id = ?').run(pan, req.auth.sub);
+  addAudit(req.auth.mobile, 'pan_pending_manual_review', `PAN ${pan.slice(0, 5)}XXXX${pan.slice(-1)} saved - no automated PAN API available, HR will check manually before approval${nameMismatchNote ? ` — ${nameMismatchNote}` : ''}`);
+  res.json({
+    verified: false, pendingManualReview: true, nameMismatchNote,
+    message: 'PAN saved. HR will verify it manually before approving your registration.',
+    worker: db.prepare('SELECT * FROM workers WHERE id = ?').get(req.auth.sub),
+  });
 });
 
 

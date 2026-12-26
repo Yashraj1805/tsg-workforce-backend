@@ -131,6 +131,8 @@ const Api = {
   // Team Lead assisted registration: OTP goes to the worker's mobile.
   assistOtpRequest: (mobile, channel) => apiFetch('/api/assisted/otp/request', { method: 'POST', body: { mobile, channel } }),
   assistOtpVerify: (mobile, otp) => apiFetch('/api/assisted/otp/verify', { method: 'POST', body: { mobile, otp } }),
+  assistedPunchRoster: () => apiFetch('/api/punches/assisted-in/roster'),
+  assistedPunchIn: (data) => apiFetch('/api/punches/assisted-in', { method: 'POST', body: data }),
 
   // ---- Worker profile ----
   getMe: () => apiFetch('/api/workers/me'),

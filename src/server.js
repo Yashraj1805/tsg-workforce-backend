@@ -14,7 +14,22 @@ const pkg = require('../package.json');
 
 const app = express();
 app.set('trust proxy', 1); // Railway/any reverse proxy: rate limits and logs see the real client IP
-app.use(helmet());
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      ...helmet.contentSecurityPolicy.getDefaultDirectives(),
+      // The admin portal's site-location map (Leaflet, vendored locally - script-src/
+      // style-src stay 'self') needs real street tiles - CARTO's free basemap tier (see
+      // credentials.env), after tile.openstreetmap.org started blocking this app's direct
+      // requests on 2026-11-21 (their usage policy doesn't allow production apps
+      // hotlinking it) - everything else stays on helmet's secure same-origin defaults.
+      'img-src': ["'self'", 'data:', 'https://basemaps.cartocdn.com'],
+      // Same map's address search calls Nominatim (OpenStreetMap's free geocoder)
+      // directly from the browser via fetch(), which CSP governs under connect-src.
+      'connect-src': ["'self'", 'https://nominatim.openstreetmap.org'],
+    },
+  },
+}));
 // Everything here is Bearer-token auth (never cookies), so CORS isn't a CSRF vector -
 // but an open `*` still lets any website's JS hit the public, unauthenticated endpoints
 // (worker OTP request, vehicle lookup, etc.) directly from a visitor's browser. The

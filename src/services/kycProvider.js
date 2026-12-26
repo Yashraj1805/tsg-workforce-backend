@@ -38,12 +38,16 @@ async function fetchDigilocker(reqRow) {
   return { status: 'complete', aadhaar: { maskedNumber: a.maskedNumber, last4, name: a.name, dateOfBirth: a.dateOfBirth, gender: a.gender, fatherName: a.careOf || null, address: a.address ? JSON.stringify(a.address) : null, photoUrl: null }, pan: null };
 }
 
-// Standalone PAN verification (vendor contact / manual PAN). Meon's PAN API spec is not
-// published in the portal yet, so only Setu can answer this today.
+// Standalone PAN verification (vendor contact / manual PAN, i.e. a PAN with no DigiLocker
+// consent behind it). Meon has no API for this — it only ever returns PAN bundled with an
+// Aadhaar DigiLocker consent — and Setu's PAN sandbox was the one standing in for it, but
+// proved unreliable in the field (2026-11-27: crashed worker PAN verification with a raw
+// HTML/gateway error). Harpreet, 2026-11-28: "setu hata do, meon se hi karna h proper" —
+// removed rather than patched again; callers fall back to a human check instead (HR
+// reviews the photographed PAN before approving — see routes/kyc.js, routes/workers.js).
 async function verifyPan(pan, reason) {
-  if (setu.panApiConfiguredDirect()) return setu.verifyPan(pan, reason);
-  const e = new Error('Standalone PAN verification is not available yet — PAN is verified through DigiLocker during registration'); e.code = 'PAN_API_UNAVAILABLE'; throw e;
+  const e = new Error('Standalone PAN verification is not available — PAN is verified through DigiLocker, or manually by HR before approval'); e.code = 'PAN_API_UNAVAILABLE'; throw e;
 }
-const panApiConfigured = () => setu.panApiConfiguredDirect();
+const panApiConfigured = () => false;
 
 module.exports = { provider, isConfigured, createDigilockerRequest, fetchDigilocker, verifyPan, panApiConfigured };

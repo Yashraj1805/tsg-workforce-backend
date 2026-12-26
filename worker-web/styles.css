@@ -490,6 +490,25 @@ body.scanning-active #app {
   position: fixed; inset: 0; z-index: 300;
   display: flex; flex-direction: column; align-items: center; justify-content: center;
 }
+/* Browser fallback only (no native "behind the WebView" layer to show through) — the
+   live <video> element native.js injects on web sits just under the scan overlay so it
+   shows through the ring cut-out the same way the native camera does on-device. */
+#camera-preview-parent {
+  position: fixed; inset: 0; z-index: 250;
+  overflow: hidden; background: #000;
+}
+#camera-preview-parent video {
+  width: 100%; height: 100%; object-fit: cover;
+}
+.web-camera-dialog {
+  width: min(460px, calc(100% - 24px));
+  padding: 18px; border: 0; border-radius: 14px;
+  background: #fff; color: var(--text, #1b1e3d);
+}
+.web-camera-dialog::backdrop { background: rgb(21 23 46 / 75%); }
+.web-camera-dialog h3 { margin: 0 0 12px; }
+.web-camera-dialog video { display: block; width: 100%; min-height: 140px; max-height: 55vh; background: #171921; border-radius: 8px; }
+.web-camera-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .scan-guide-ring {
   width: 260px; height: 260px; border-radius: 50%;
   border: 5px solid rgba(255, 255, 255, 0.95);

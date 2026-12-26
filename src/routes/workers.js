@@ -2,6 +2,7 @@ const express = require('express');
 const crypto = require('node:crypto');
 const { db, addAudit } = require('../db');
 const { requireAuth, requirePermission, requireAnyPermission } = require('../middleware/auth');
+const { endSession } = require('../services/sessions');
 const { workerScopeSql, ROLE_SCOPE } = require('../rbac');
 const time = require('../services/time');
 const { namesMatch } = require('../services/nameMatch');
@@ -159,8 +160,15 @@ function toCamel(snake) { return snake.replace(/_([a-z])/g, (_, c) => c.toUpperC
 router.post('/me/submit', requireAuth('worker'), async (req, res) => {
   const w = getWorker(req.auth.sub);
   if (!w) return res.status(404).json({ error: 'Worker not found' });
-  if (!w.aadhaar_verified || !w.pan_verified) {
-    return res.status(400).json({ error: 'Aadhaar and PAN must both be verified before submitting for HR approval' });
+  // PAN has no automated standalone check (Harpreet, 2026-11-28: "setu hata do" — see
+  // kycProvider.js) unless DigiLocker's own name match already verified it (routes/kyc.js).
+  // A captured number is still required so HR has a photographed card to review; the hard
+  // pan_verified gate moves to /approve below, after HR has looked at it.
+  if (!w.aadhaar_verified) {
+    return res.status(400).json({ error: 'Aadhaar must be verified before submitting for HR approval' });
+  }
+  if (!w.pan_number) {
+    return res.status(400).json({ error: 'PAN must be captured (photo or typed) before submitting for HR approval' });
   }
   // R05, re-checked at submit: the profile name can still be edited after KYC, so the
   // match done at verification time alone isn't enough.
@@ -260,7 +268,7 @@ router.post('/', requirePermission('workers.create_direct'), (req, res) => {
 // Two-step (preview, then commit) so HR sees exactly what will be created — which rows
 // are new, which mobiles already exist, which names/sites don't match anything — before
 // anything is written.
-router.get('/bulk-import/template.xlsx', requirePermission('workers.create_direct'), async (req, res) => {
+router.get('/bulk-import/template.xlsx', requirePermission('workers.bulk_import'), async (req, res) => {
   const buf = await reports.toXlsx([{
     name: 'Workers',
     columns: [
@@ -324,7 +332,7 @@ function parseDojCell(raw) {
   return { value: null, error: `Date of joining "${s}" not recognised — use YYYY-MM-DD` };
 }
 
-router.post('/bulk-import/preview', requirePermission('workers.create_direct'), async (req, res) => {
+router.post('/bulk-import/preview', requirePermission('workers.bulk_import'), async (req, res) => {
   const { fileBase64 } = req.body || {};
   if (!fileBase64) return res.status(400).json({ error: 'fileBase64 is required' });
   let rawRows;
@@ -375,7 +383,7 @@ router.post('/bulk-import/preview', requirePermission('workers.create_direct'), 
   res.json({ rows, counts: { total: rows.length, ok: rows.filter(r => r.status === 'ok').length, duplicate: rows.filter(r => r.status === 'duplicate').length, error: rows.filter(r => r.status === 'error').length } });
 });
 
-router.post('/bulk-import/commit', requirePermission('workers.create_direct'), (req, res) => {
+router.post('/bulk-import/commit', requirePermission('workers.bulk_import'), (req, res) => {
   const rows = (req.body || {}).rows;
   if (!Array.isArray(rows) || !rows.length) return res.status(400).json({ error: 'rows is required' });
   if (rows.length > 500) return res.status(400).json({ error: 'At most 500 rows at a time' });
@@ -438,6 +446,40 @@ router.get('/', requirePermission('workers.read'), (req, res) => {
   const args = [...scope.args];
   if (status) { sql += ' AND workers.status = ?'; args.push(status); }
   res.json(db.prepare(sql + ' ORDER BY workers.created_at DESC').all(...args).map(w => publicWorker(w, req.user)));
+});
+
+// Same list + same filters as the Workers screen (status, and the on-screen Location/
+// Vendor/Job dropdowns, matched by exact name like the dropdowns use) — as an Excel
+// download, so HR can line up "who's actually registered" against an external vendor
+// roster/PDF instead of scrolling the on-screen table.
+router.get('/export.xlsx', requirePermission('workers.read'), async (req, res) => {
+  const { status, location, vendor, job, q } = req.query;
+  const scope = workerScopeSql(req.user, 'workers');
+  let sql = `SELECT workers.*, v.name AS vendor_name, l.name AS location_name FROM workers
+    LEFT JOIN vendors v ON v.id = workers.vendor_id LEFT JOIN locations l ON l.id = workers.location_id WHERE ${scope.sql}`;
+  const args = [...scope.args];
+  if (status) { sql += ' AND workers.status = ?'; args.push(status); }
+  if (location) { sql += ' AND l.name = ?'; args.push(location); }
+  if (vendor) { sql += ' AND v.name = ?'; args.push(vendor); }
+  if (job) { sql += ' AND workers.designation = ?'; args.push(job); }
+  if (q) { sql += ' AND (workers.mobile LIKE ? OR lower(workers.name) LIKE ?)'; args.push(`%${q}%`, `%${String(q).toLowerCase()}%`); }
+  const rows = db.prepare(sql + ' ORDER BY workers.created_at DESC').all(...args).map(w => publicWorker(w, req.user));
+  const buf = await reports.toXlsx([{
+    name: 'Workers',
+    columns: [
+      { header: 'Name', key: 'name', width: 24 }, { header: 'Mobile', key: 'mobile', width: 14 },
+      { header: 'Vendor', key: 'vendor', width: 24 }, { header: 'Site', key: 'location', width: 24 },
+      { header: 'Department', key: 'job', width: 18 }, { header: 'Status', key: 'status', width: 16 },
+      { header: 'Added on', key: 'added', width: 14 },
+    ],
+    rows: rows.map(w => ({
+      name: w.name || '', mobile: w.mobile || '', vendor: w.vendor_name || '', location: w.location_name || '',
+      job: w.designation || '', status: w.status, added: w.created_at ? new Date(w.created_at).toISOString().slice(0, 10) : '',
+    })),
+  }]);
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', 'attachment; filename="workers-export.xlsx"');
+  res.send(buf);
 });
 
 // Out-of-scope workers 404 rather than 403, so the response doesn't confirm they exist.
@@ -701,6 +743,66 @@ router.post('/:id/reset-device', requirePermission('workers.manage'), (req, res)
   db.prepare('UPDATE workers SET device_id = NULL WHERE id = ?').run(w.id);
   logEvent(w.id, req.user, 'device_reset', 'Registered phone cleared — next punch binds the new phone', reason);
   addAudit(req.auth.email, 'reset_device', `${w.name}: ${reason}`);
+  res.json(getWorker(w.id));
+});
+
+// Reversible login block (Harpreet, 2026-11-21) - unlike Exit/blacklist, this doesn't
+// close the worker's record; it just stops them signing in, e.g. a conduct review in
+// progress. Blocks future /auth/worker/otp/verify logins (routes/auth.js) and, so it
+// takes effect immediately rather than at the worker's next login, ends any session
+// they're already signed into right now.
+router.post('/:id/access', requirePermission('workers.manage'), (req, res) => {
+  const { blocked } = req.body || {};
+  if (typeof blocked !== 'boolean') return res.status(400).json({ error: 'blocked (true or false) is required' });
+  const w = getScopedWorker(req.user, req.params.id);
+  if (!w) return res.status(404).json({ error: 'Not found' });
+  if (!!w.access_blocked === blocked) return res.status(400).json({ error: blocked ? 'Access is already blocked' : 'Access is already allowed' });
+  const reason = needReason(req.body || {});
+  if (blocked && !reason) return res.status(400).json({ error: 'reason is required to block access' });
+  db.prepare('UPDATE workers SET access_blocked = ?, access_blocked_reason = ? WHERE id = ?').run(blocked ? 1 : 0, blocked ? reason : null, w.id);
+  if (blocked) {
+    const live = db.prepare("SELECT id FROM sessions WHERE kind = 'worker' AND user_id = ? AND ended_at IS NULL").all(w.id);
+    for (const s of live) endSession(s.id, 'access_blocked');
+  }
+  logEvent(w.id, req.user, blocked ? 'access_blocked' : 'access_restored', blocked ? `Login access blocked, signed out of the app: ${reason}` : 'Login access restored', reason);
+  addAudit(req.auth.email, blocked ? 'block_worker_access' : 'restore_worker_access', blocked ? `${w.name}: ${reason}` : `${w.name}: access restored`);
+  res.json(getWorker(w.id));
+});
+
+// Roaming (Harpreet, 2026-12-04): IT staff — and any other worker HR marks this way —
+// work across every TSG site, not one fixed one, so their punch-in is checked against
+// whichever registered location they're actually at (routes/punches.js), not just the
+// one location on their worker record.
+router.post('/:id/roaming', requirePermission('workers.manage'), (req, res) => {
+  const { roaming } = req.body || {};
+  if (typeof roaming !== 'boolean') return res.status(400).json({ error: 'roaming (true or false) is required' });
+  const w = getScopedWorker(req.user, req.params.id);
+  if (!w) return res.status(404).json({ error: 'Not found' });
+  if (!!w.roaming === roaming) return res.status(400).json({ error: roaming ? 'Roaming is already on' : 'Roaming is already off' });
+  db.prepare('UPDATE workers SET roaming = ? WHERE id = ?').run(roaming ? 1 : 0, w.id);
+  logEvent(w.id, req.user, roaming ? 'roaming_enabled' : 'roaming_disabled', roaming ? 'Can now punch in at any registered location, not just the assigned one' : 'Restricted back to the assigned location only', null);
+  addAudit(req.auth.email, roaming ? 'enable_worker_roaming' : 'disable_worker_roaming', w.name);
+  res.json(getWorker(w.id));
+});
+
+// No automated provider can check a standalone PAN (Harpreet, 2026-11-28: "setu hata do,
+// meon se hi karna h proper, HR manually verify kare" — see kycProvider.js). HR looks at
+// the photographed PAN card (pan_photo_data_url) and OCR'd name against the worker's
+// Aadhaar name, then confirms it here — this is what actually sets pan_verified, which
+// /approve below still hard-requires. Not needed when DigiLocker's own name match already
+// verified it (routes/kyc.js), so this 400s if it's already verified.
+router.post('/:id/verify-pan', requirePermission('workers.manage'), (req, res) => {
+  const w = getScopedWorker(req.user, req.params.id);
+  if (!w) return res.status(404).json({ error: 'Not found' });
+  if (!w.pan_number) return res.status(400).json({ error: 'No PAN number on file to verify' });
+  if (w.pan_verified) return res.status(400).json({ error: 'PAN is already verified' });
+  const reason = needReason(req.body || {});
+  if (!reason) return res.status(400).json({ error: 'reason is required' });
+  db.prepare('UPDATE workers SET pan_verified = 1, pan_name = COALESCE(pan_name, pan_ocr_name) WHERE id = ?').run(w.id);
+  const updated = getWorker(w.id);
+  if (updated.aadhaar_verified && updated.pan_verified) db.prepare("UPDATE workers SET kyc_status = 'verified' WHERE id = ?").run(w.id);
+  logEvent(w.id, req.user, 'pan_manually_verified', `PAN ${w.pan_number.slice(0, 5)}XXXX${w.pan_number.slice(-1)} manually verified by HR: ${reason}`, reason);
+  addAudit(req.auth.email, 'pan_manually_verified', `${w.name}: PAN manually verified — ${reason}`);
   res.json(getWorker(w.id));
 });
 

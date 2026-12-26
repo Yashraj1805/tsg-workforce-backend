@@ -1524,6 +1524,7 @@
       init_esm6();
       init_esm7();
       async function takeSelfie(direction) {
+        if (!Capacitor.isNativePlatform()) return captureWebPhoto(direction === "REAR" ? "environment" : "user", 960);
         try {
           const photo = await Camera2.getPhoto({
             quality: 70,
@@ -1539,8 +1540,96 @@
           return { ok: false, error: err && err.message || "Camera unavailable or permission denied" };
         }
       }
+      var CAMERA_PREVIEW_PARENT_ID = "camera-preview-parent";
+      function cameraError(error) {
+        if (error.name === "NotAllowedError") return "Camera access is blocked. Allow Camera for this site, then try again.";
+        if (error.name === "NotFoundError") return "No camera was found on this device.";
+        if (error.name === "NotReadableError") return "The camera is busy. Close other apps using it and try again.";
+        return error.message || "Could not open the camera.";
+      }
+      function stopWebCamera(video) {
+        video?.srcObject?.getTracks().forEach((track) => track.stop());
+        if (video) video.srcObject = null;
+      }
+      async function startWebCamera(video, facingMode) {
+        if (!navigator.mediaDevices?.getUserMedia) throw new Error("Open this app over HTTPS in a browser that supports camera access.");
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: facingMode } } });
+        if (!video.isConnected) {
+          stream.getTracks().forEach((track) => track.stop());
+          return;
+        }
+        video.srcObject = stream;
+        try {
+          await video.play();
+        } catch (error) {
+          stopWebCamera(video);
+          throw error;
+        }
+      }
+      function captureWebFrame(video, maxSize, quality) {
+        if (!video?.videoWidth || !video.videoHeight) throw new Error("Camera is still starting. Try again in a moment.");
+        const scale = Math.min(1, maxSize / Math.max(video.videoWidth, video.videoHeight));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(video.videoWidth * scale);
+        canvas.height = Math.round(video.videoHeight * scale);
+        canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+        return { ok: true, dataUrl: canvas.toDataURL("image/jpeg", quality) };
+      }
+      function captureWebPhoto(facingMode, maxSize) {
+        return new Promise((resolve) => {
+          const dialog = document.createElement("dialog");
+          dialog.className = "web-camera-dialog";
+          dialog.setAttribute("aria-labelledby", "liveCameraTitle");
+          dialog.innerHTML = `
+      <h3 id="liveCameraTitle">Live camera</h3>
+      <video autoplay muted playsinline></video>
+      <p role="status">Waiting for camera permission\u2026</p>
+      <div class="web-camera-actions">
+        <button type="button" class="btn primary" data-capture disabled>Take photo</button>
+        <button type="button" class="btn secondary" data-close>Cancel</button>
+      </div>`;
+          document.body.appendChild(dialog);
+          const video = dialog.querySelector("video");
+          const status = dialog.querySelector('[role="status"]');
+          const button = dialog.querySelector("[data-capture]");
+          let result = { ok: false, cancelled: true };
+          dialog.addEventListener("close", () => {
+            stopWebCamera(video);
+            dialog.remove();
+            resolve(result);
+          }, { once: true });
+          dialog.querySelector("[data-close]").onclick = () => dialog.close();
+          button.onclick = () => {
+            try {
+              result = captureWebFrame(video, maxSize, 0.85);
+              dialog.close();
+            } catch (error) {
+              status.textContent = cameraError(error);
+            }
+          };
+          dialog.showModal();
+          startWebCamera(video, facingMode).then(() => {
+            if (!dialog.open) return;
+            status.textContent = "Camera ready.";
+            button.disabled = false;
+          }).catch((error) => {
+            status.textContent = cameraError(error);
+          });
+        });
+      }
       async function startFacePreview() {
         try {
+          if (!Capacitor.isNativePlatform()) {
+            await stopFacePreview();
+            const parent = document.createElement("div");
+            parent.id = CAMERA_PREVIEW_PARENT_ID;
+            const video = document.createElement("video");
+            video.autoplay = video.muted = video.playsInline = true;
+            parent.appendChild(video);
+            document.body.appendChild(parent);
+            await startWebCamera(video, "user");
+            return { ok: true };
+          }
           await CameraPreview.start({
             position: "front",
             toBack: true,
@@ -1553,14 +1642,21 @@
           });
           return { ok: true };
         } catch (err) {
-          return { ok: false, error: err && err.message || "Could not start camera preview" };
+          if (!Capacitor.isNativePlatform()) await stopFacePreview();
+          return { ok: false, error: cameraError(err) };
         }
       }
       async function stopFacePreview() {
-        try {
-          await CameraPreview.stop();
-        } catch (err) {
+        if (Capacitor.isNativePlatform()) {
+          try {
+            await CameraPreview.stop();
+          } catch (err) {
+          }
+          return;
         }
+        const parent = document.getElementById(CAMERA_PREVIEW_PARENT_ID);
+        stopWebCamera(parent?.querySelector("video"));
+        parent?.remove();
       }
       function downscaleDataUrl(dataUrl, maxDim, quality) {
         return new Promise((resolve) => {
@@ -1579,6 +1675,7 @@
       }
       async function grabPreviewSample() {
         try {
+          if (!Capacitor.isNativePlatform()) return captureWebFrame(document.querySelector("#camera-preview-parent video"), 360, 0.6);
           const result = await CameraPreview.captureSample({ quality: 50 });
           const dataUrl = await downscaleDataUrl("data:image/jpeg;base64," + result.value, 360, 0.6);
           return { ok: true, dataUrl };
@@ -1588,6 +1685,7 @@
       }
       async function capturePreviewPhoto() {
         try {
+          if (!Capacitor.isNativePlatform()) return captureWebFrame(document.querySelector("#camera-preview-parent video"), 960, 0.8);
           const result = await CameraPreview.capture({ width: 1280, height: 960, quality: 80 });
           return { ok: true, dataUrl: "data:image/jpeg;base64," + result.value };
         } catch (err) {
@@ -1614,6 +1712,10 @@
         }
       }
       async function scanQrFromPhoto() {
+        if (!Capacitor.isNativePlatform()) {
+          const photo2 = await captureWebPhoto("environment", 2400);
+          return photo2.ok ? { ok: false, dataUrl: photo2.dataUrl } : photo2;
+        }
         let photo;
         try {
           photo = await Camera2.getPhoto({
@@ -1647,6 +1749,7 @@
         }
       }
       async function takeDocumentPhoto() {
+        if (!Capacitor.isNativePlatform()) return captureWebPhoto("environment", 1600);
         try {
           const photo = await Camera2.getPhoto({
             quality: 80,
@@ -1758,33 +1861,82 @@
         } catch (err) {
         }
       }
-      async function checkForOtaUpdate() {
-        if (!Capacitor.isNativePlatform()) return;
+      var pendingOtaCheck;
+      async function prepareOtaUpdate() {
+        const base = typeof getApiBase === "function" ? getApiBase() : null;
+        if (!base) throw new Error("Set the app server address first.");
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 15e3);
+        let latest;
         try {
-          const base = typeof getApiBase === "function" ? getApiBase() : null;
-          if (!base) return;
-          const res = await fetch(base + "/api/app/ota/latest", { cache: "no-store" });
-          if (!res.ok) return;
-          const latest = await res.json();
-          if (!latest || !latest.version || !latest.url) return;
-          const { bundles } = await CapacitorUpdater.list();
-          if (bundles.some((b) => b.version === latest.version)) return;
-          const bundle = await CapacitorUpdater.download({ url: latest.url, version: latest.version });
-          await CapacitorUpdater.next({ id: bundle.id });
-          console.log("[OTA] downloaded", latest.version, "- will apply next restart");
-        } catch (err) {
-          console.log("[OTA] update check failed:", err && err.message || err);
+          const res = await fetch(base + "/api/app/ota/latest", { cache: "no-store", signal: controller.signal });
+          if (!res.ok) throw new Error(`App update check failed (${res.status}).`);
+          latest = await res.json();
+        } finally {
+          clearTimeout(timeout);
         }
+        const current = await CapacitorUpdater.current();
+        if (!latest?.version || !latest.url || current.bundle.version === latest.version) return null;
+        const queued = await CapacitorUpdater.getNextBundle();
+        if (queued?.version === latest.version && queued.status !== "error") return queued;
+        const { bundles } = await CapacitorUpdater.list();
+        const downloaded = bundles.find((bundle2) => bundle2.version === latest.version && ["success", "pending"].includes(bundle2.status));
+        const bundle = downloaded || await CapacitorUpdater.download({ url: latest.url, version: latest.version });
+        return CapacitorUpdater.next({ id: bundle.id });
+      }
+      function checkForOtaUpdate() {
+        if (!pendingOtaCheck) pendingOtaCheck = prepareOtaUpdate().finally(() => {
+          pendingOtaCheck = null;
+        });
+        return pendingOtaCheck;
+      }
+      async function checkOtaInBackground() {
+        try {
+          await checkForOtaUpdate();
+        } catch (err) {
+          console.log("[OTA] update check failed:", err?.message || err);
+        }
+      }
+      async function getOtaStatus() {
+        const { native, bundle } = await CapacitorUpdater.current();
+        return { native, active: bundle.version || "built-in" };
+      }
+      async function applyOtaUpdate() {
+        const bundle = await checkForOtaUpdate();
+        if (!bundle) return false;
+        await CapacitorUpdater.set({ id: bundle.id });
+        return true;
       }
       if (Capacitor.isNativePlatform()) {
         CapacitorUpdater.notifyAppReady().catch(() => {
         });
-        checkForOtaUpdate();
+        checkOtaInBackground();
         App.addListener("appStateChange", ({ isActive }) => {
-          if (isActive) checkForOtaUpdate();
+          if (isActive) checkOtaInBackground();
         });
       }
-      window.TSGNative = { mockLocationCheck, deviceClock, setKeepAwake, setKioskMode, requestOverlayPermission, requestHomeLauncher, takeSelfie, scanQrCode, scanQrFromPhoto, takeDocumentPhoto, speakText, stopSpeaking, getPosition, startFacePreview, stopFacePreview, grabPreviewSample, capturePreviewPhoto, onBackButton, minimizeApp };
+      window.TSGNative = {
+        mockLocationCheck,
+        deviceClock,
+        setKeepAwake,
+        setKioskMode,
+        requestOverlayPermission,
+        requestHomeLauncher,
+        takeSelfie,
+        scanQrCode,
+        scanQrFromPhoto,
+        takeDocumentPhoto,
+        speakText,
+        stopSpeaking,
+        getPosition,
+        startFacePreview,
+        stopFacePreview,
+        grabPreviewSample,
+        capturePreviewPhoto,
+        onBackButton,
+        minimizeApp,
+        ...Capacitor.isNativePlatform() ? { getOtaStatus, applyOtaUpdate } : {}
+      };
     }
   });
   require_native();

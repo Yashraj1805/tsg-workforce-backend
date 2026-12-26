@@ -45,6 +45,7 @@ router.post('/worker/otp/verify', (req, res) => {
   const worker = db.prepare('SELECT * FROM workers WHERE mobile = ?').get(mobile);
   if (!worker) { auditFailedLogin(mobile, 'worker', 'no account for this number — self-signup restricted'); return res.status(404).json({ error: 'This mobile number is not registered yet. Ask your Team Lead to add you first.' }); }
   if (worker.blacklisted) { auditFailedLogin(mobile, 'worker', 'blacklisted'); return res.status(403).json({ error: 'This Aadhaar/mobile is blacklisted and cannot register again' }); }
+  if (worker.access_blocked) { auditFailedLogin(mobile, 'worker', 'access blocked'); return res.status(403).json({ error: 'Your access has been blocked. Contact your HR/Team Lead.' }); }
 
   const skipNote = process.env.SKIP_WORKER_OTP === '1' ? ' [OTP gateway bypass active]' : '';
   const sid = startSession('worker', worker.id, mobile, `Worker ${worker.name || '(new)'} signed in (status ${worker.status})${skipNote}`);

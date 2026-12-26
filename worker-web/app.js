@@ -470,6 +470,7 @@ const ADMIN_SCREENS = [
   { hash: '#/hr/dashboard', icon: 'chart', label: () => dashLabel(), perms: ['workers.read', 'punches.read'], nav: true, hiddenIfVisible: ['#/hr/location-dashboard', '#/hr/finance-dashboard'] },
   { hash: '#/hr/approvals', icon: 'check', label: () => t('hrApprovals'), perms: [], anyPerms: ['workers.approve', 'workers.first_approve'], nav: true },
   { hash: '#/hr/assist', icon: 'user', label: () => 'Register worker', perms: ['workers.register_assisted'], nav: true },
+  { hash: '#/hr/assist-punch', icon: 'camera', label: () => bi('पंच इन', 'Assist punch-in'), perms: ['punches.assist_in'], nav: true },
   { hash: '#/hr/attendance', icon: 'calendar', label: () => t('hrAttendance'), perms: ['workers.read', 'punches.read'], nav: true },
   { hash: '#/hr/exceptions', icon: 'warn', label: () => t('hrExceptions'), perms: ['punches.read'], nav: true },
   { hash: '#/hr/masters', icon: 'building', label: () => t('hrMasters'), perms: ['masters.write'], nav: true },
@@ -656,6 +657,7 @@ function renderKioskUnlock() {
 
 function renderSettings() {
   const current = getApiBase();
+  const updater = window.TSGNative;
   renderShell(`
     <div class="card center-card">
       <h3><span class="icon-inline" style="width:20px;height:20px;margin-right:6px">${icon('plug')}</span>${t('serverSettings')}</h3>
@@ -666,7 +668,29 @@ function renderSettings() {
       <button class="btn primary block" style="margin-top:10px" onclick="saveApiBase()">${t('save')}</button>
       ${current ? `<button class="link-btn small" style="margin-top:10px" onclick="location.hash='#/';render()">${t('back')}</button>` : ''}
     </div>
+    ${updater?.getOtaStatus ? `<div class="card center-card">
+      <h3>${bi('ऐप अपडेट', 'App update')}</h3>
+      <p class="muted small" id="appUpdateStatus" role="status">${bi('ऐप वर्ज़न देखा जा रहा है…', 'Checking active version…')}</p>
+      <button type="button" class="btn secondary block" id="appUpdateButton">${bi('अपडेट जाँचें', 'Check for update')}</button>
+    </div>` : ''}
   `);
+  const status = document.getElementById('appUpdateStatus');
+  const update = document.getElementById('appUpdateButton');
+  if (status && update) {
+    updater.getOtaStatus().then(({ native, active }) => {
+      status.textContent = `App ${native} · Active bundle: ${active}`;
+    }).catch(error => { status.textContent = error.message || 'Could not read the active version.'; });
+    update.onclick = async () => {
+      update.disabled = true;
+      status.textContent = biText('अपडेट जाँचा जा रहा है…', 'Checking and applying any available update…');
+      try {
+        const applied = await updater.applyOtaUpdate();
+        status.textContent = applied ? 'Update applied.' : 'You already have the latest update.';
+      } catch (error) {
+        status.textContent = error.message || 'Update failed. Check the connection and try again.';
+      } finally { update.disabled = false; }
+    };
+  }
 }
 async function testConnection() {
   const url = document.getElementById('apiBaseInput').value.trim();
@@ -2041,6 +2065,7 @@ function renderHrAttendance() {
       renderShell(`
         <div class="card">
           <h3>${t('hrAttendance')}</h3>
+          ${hasPerm('punches.assist_in') ? `<a class="btn primary block" href="#/hr/assist-punch">${bi('कर्मी का पंच इन', 'Assist punch-in')}</a>` : ''}
           <input type="date" class="input" value="${dateSel}" max="${todayStr(Date.now())}" onchange="window._hrAttDate=this.value;renderHrAttendance()" />
           <table class="tbl">
             <thead><tr><th>${t('worker')}</th><th>In</th><th>Out</th><th>${t('status')}</th><th></th></tr></thead>
@@ -3030,19 +3055,41 @@ async function kioskPunch(workerId, next) {
   try {
     const selfie = await scanFaceForPunch();
     if (!selfie.ok) { if (!selfie.cancelled) toast(selfie.error, 'error'); return renderKiosk(); }
-    // No GPS on the tablet: it is bound to its site (server uses the site's position).
-    // A fresh indoor fix took up to 15 s per worker and often failed outright.
-    renderShell(`<div class="card center-card">${spinnerRow(bi('चेहरा मिलाया जा रहा है…', 'Checking face…'))}</div>`);
-    const r = await window.Api.kioskPunch({ workerId, selfieDataUrl: await shrinkDataUrl(selfie.dataUrl, 960, 0.8), livenessFrameDataUrl: selfie.livenessFrameDataUrl || undefined });
+    await sendKioskPunch({ workerId, type: next, selfieDataUrl: await shrinkDataUrl(selfie.dataUrl, 960, 0.8), livenessFrameDataUrl: selfie.livenessFrameDataUrl || undefined });
+  } catch (e) {
+    toast(e.message, 'error');
+    renderKiosk();
+  } finally { kioskBusy = false; }
+}
+
+async function sendKioskPunch(punch) {
+  renderShell(`<div class="card center-card">${spinnerRow(bi('चेहरा मिलाया जा रहा है…', 'Checking face…'))}</div>`);
+  try {
+    const r = await window.Api.kioskPunch(punch);
     const el = showResult(true, r.type === 'in' ? 'पंच इन हो गया' : 'पंच आउट हो गया', r.type === 'in' ? 'Punched in' : 'Punched out', [esc(r.worker), `${bi('समय', 'Time')}: <b>${fmtTime(r.ts)}</b>`], renderKiosk);
     setTimeout(() => { if (el.isConnected) el.querySelector('.result-close').onclick(); }, 6000); // next person
   } catch (e) {
+    if (e.status === 0 || e.status === 502 || e.status === 504) {
+      renderShell(`<div class="card center-card">
+        <h3>${bi('पंच की पुष्टि नहीं मिली', 'Punch confirmation unavailable')}</h3>
+        <p>${bi('नेटवर्क आने पर वही पंच दोबारा भेजें।', 'Reconnect, then retry the same punch.')}</p>
+        <button class="btn primary block" id="retryKioskPunch">${bi('वही पंच दोबारा भेजें', 'Retry same punch')}</button>
+        <button class="btn secondary block" id="cancelKioskRetry">${t('back')}</button>
+      </div>`);
+      document.getElementById('retryKioskPunch').onclick = async () => {
+        if (kioskBusy) return;
+        kioskBusy = true;
+        try { await sendKioskPunch(punch); } finally { kioskBusy = false; }
+      };
+      document.getElementById('cancelKioskRetry').onclick = renderKiosk;
+      return;
+    }
     const d = e.data || {};
     const [hi, en] = BLOCK_REASON[d.reason] || ['पंच नहीं हुआ', 'Punch not saved'];
     // Second line tells the guard what to do, not just what failed.
     const el = showResult(false, hi, en, [esc(e.message), bi('दोबारा कोशिश करें या गार्ड/टीम लीड को बताएँ', 'Try again, or tell the guard / Team Lead')], renderKiosk);
     setTimeout(() => { if (el.isConnected) el.querySelector('.result-close').onclick(); }, 8000);
-  } finally { kioskBusy = false; }
+  }
 }
 // Kiosk housekeeping: the candidate screen must not sit showing the previous person's
 // photos, and the tablet must never sleep or need relaunching after a reboot.
@@ -3110,6 +3157,77 @@ async function kioskRetire(id) {
 // session is set aside and restored when the registration is submitted or HR exits.
 const ASSIST_BACKUP_KEY = 'tsg_assist_hr_session';
 function isAssisted() { const s = getSession(); return !!(s && s.assisted); }
+
+function renderHrAssistPunch() {
+  const session = requireHr(); if (!session) return;
+  withLoading(() => window.Api.assistedPunchRoster(), roster => {
+    if (location.hash !== '#/hr/assist-punch' || getSession()?.token !== session.token) return;
+    renderShell(`
+      <div class="card">
+        <h3>${bi('कर्मी का पंच इन', 'Assist punch-in')}</h3>
+        <p class="muted small">${bi('साइट पर मौजूद कर्मी का लाइव फोटो लें।', 'Take a live photo of the worker at the work site.')}</p>
+        <label for="assistPunchSearch">${bi('कर्मी खोजें', 'Find a worker')}</label>
+        <input type="search" class="input" id="assistPunchSearch" placeholder="${biText('नाम या मोबाइल के आखिरी 4 अंक', 'Name, mobile last 4, vendor or site')}" />
+      </div>
+      <div class="card" id="assistPunchRoster"></div>
+    `);
+    const search = document.getElementById('assistPunchSearch');
+    const list = document.getElementById('assistPunchRoster');
+    const time = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });
+    function showWorkers() {
+      const query = search.value.trim().toLowerCase();
+      const rows = roster.filter(w => [w.name, w.mobile_last4, w.vendor, w.site].some(value => (value || '').toLowerCase().includes(query)));
+      list.innerHTML = rows.map((w, index) => {
+        const detail = [w.site, w.vendor, w.mobile_last4 && `••${w.mobile_last4}`].filter(Boolean).join(' · ');
+        const reason = w.punched_in_at ? biText('पंच इन हो चुका है', `Punched in at ${time.format(w.punched_in_at)} IST`) :
+          !w.site ? biText('साइट चुननी होगी', 'Site assignment needed') : !w.face_ready ? biText('सत्यापित फोटो चाहिए', 'Verified photo needed') : '';
+        return `<div class="item">
+          <b>${esc(w.name || 'Worker')}</b><div class="muted small">${esc(detail)}</div>
+          ${reason ? `<span class="badge badge-neutral">${esc(reason)}</span>` : `<button type="button" class="btn secondary small" data-punch-worker="${index}" aria-label="Punch in ${esc(w.name || 'worker')}">${bi('पंच इन', 'Punch in')}</button>`}
+        </div>`;
+      }).join('') || emptyState(biText('कोई कर्मी नहीं मिला', 'No matching approved workers'), 'user');
+      list.querySelectorAll('[data-punch-worker]').forEach(button => {
+        button.onclick = () => submitHrAssistPunch(rows[Number(button.dataset.punchWorker)], button, session.token);
+      });
+    }
+    search.oninput = showWorkers;
+    showWorkers();
+  });
+}
+
+let hrAssistPunchBusy = false;
+async function submitHrAssistPunch(worker, button, token) {
+  if (!hasPerm('punches.assist_in') || hrAssistPunchBusy) return;
+  const camera = window.TSGNative;
+  const stillHere = () => location.hash === '#/hr/assist-punch' && getSession()?.token === token;
+  if (!camera?.takeSelfie || !camera?.getPosition) return toast('Camera or location unavailable', 'error');
+  hrAssistPunchBusy = true;
+  button.disabled = true;
+  const idleLabel = button.innerHTML;
+  try {
+    const photo = await camera.takeSelfie('REAR');
+    if (!stillHere()) return;
+    if (photo.cancelled) return;
+    if (!photo.ok) return toast(photo.error, 'error');
+    button.textContent = t('checkingLocation');
+    const pos = await camera.getPosition();
+    if (!stillHere()) return;
+    if (!pos.ok) return toast(pos.error, 'error');
+    const selfieDataUrl = await shrinkDataUrl(photo.dataUrl, 960, 0.8);
+    if (!stillHere()) return;
+    button.textContent = biText('पंच सेव हो रहा है…', 'Saving punch…');
+    const result = await window.Api.assistedPunchIn({ workerId: worker.id, lat: pos.lat, lng: pos.lng, accuracy: pos.accuracy, selfieDataUrl });
+    clearWithLoadingCache();
+    if (stillHere()) showResult(true, 'पंच इन हो गया', 'Punch-in saved', [esc(worker.name), esc(result.location)], renderHrAssistPunch);
+  } catch (e) {
+    if (e.status === 401) return sessionEnded(e.message);
+    if (stillHere()) showResult(false, 'पंच इन नहीं हुआ', 'Punch-in could not be saved', [esc(e.message)], renderHrAssistPunch);
+  } finally {
+    hrAssistPunchBusy = false;
+    button.disabled = false;
+    button.innerHTML = idleLabel;
+  }
+}
 
 function renderHrAssist() {
   const s = requireHr(); if (!s) return;
@@ -3649,6 +3767,7 @@ function render() {
     '#/hr/requests': renderHrRequests,
     '#/kiosk': renderKiosk,
     '#/hr/assist': renderHrAssist,
+    '#/hr/assist-punch': renderHrAssistPunch,
     '#/hr/add-worker': renderHrAddWorker,
     '#/hr/gate': renderHrGate,
     '#/hr/logout-confirm': renderHrLogoutConfirm,

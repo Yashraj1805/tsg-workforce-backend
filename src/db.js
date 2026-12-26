@@ -180,6 +180,11 @@ addColumnIfMissing('punches', 'risk_reasons', 'TEXT');
 // Document-tamper flag from the PAN photo OCR call (readPanCard) — shown to HR at
 // approval, never auto-rejects a worker on its own (heuristic, not a forensic tool).
 addColumnIfMissing('workers', 'pan_tamper_note', 'TEXT');
+// Reversible login suspension (Harpreet, 2026-11-21: "access on/off from super admin or
+// central HR") - distinct from blacklisted, which is permanent and tied to exit. Blocks
+// future mobile+OTP login (see routes/auth.js) and ends any session already live.
+addColumnIfMissing('workers', 'access_blocked', 'INTEGER NOT NULL DEFAULT 0');
+addColumnIfMissing('workers', 'access_blocked_reason', 'TEXT');
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS punches_client_id ON punches(client_id) WHERE client_id IS NOT NULL');
 // Every punch check, register, dashboard and report reads punches by worker and/or time;
 // without these each one was a full scan of a table whose rows carry selfies.
@@ -274,6 +279,16 @@ addColumnIfMissing('workers', 'reference_photo_set_at', 'INTEGER');
 // just be an HR typo) but is flagged for HR to resolve before approving.
 addColumnIfMissing('workers', 'expected_aadhaar_last4', 'TEXT');
 addColumnIfMissing('workers', 'aadhaar_last4_mismatch', 'INTEGER NOT NULL DEFAULT 0');
+// Roaming worker (2026-12-04, Harpreet: IT staff work across every TSG site, not one
+// fixed one) — punch-in is geofenced against whichever registered location they're
+// actually nearest to, not just the one on their worker record (see routes/punches.js).
+addColumnIfMissing('workers', 'roaming', 'INTEGER NOT NULL DEFAULT 0');
+// Department-wide Team Lead (2026-12-04, Harpreet: "driver ka TL", "washing ka TL" —
+// same designation can sit under several vendors, e.g. Driver/Car cleaner are split
+// across Gargi and Delhi Facilities) — a site_hr user scoped this way (rbac.js) sees
+// every worker with this job regardless of which site or vendor they're under, instead
+// of the usual single-site scope.
+addColumnIfMissing('hr_users', 'job_id', 'TEXT REFERENCES jobs(id)');
 
 function addAudit(user, action, detail) {
   db.prepare('INSERT INTO audit_log (id, ts, user, action, detail) VALUES (?,?,?,?,?)')

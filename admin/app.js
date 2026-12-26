@@ -170,7 +170,7 @@ function svgIcon(key) { return `<svg class="nav-icon" width="17" height="17" vie
 const NAV = [
   { key: 'dashboard', label: 'Dashboard', perms: ['reports.read'], icon: 'dashboard' },
   { key: 'gate-check', label: 'Gate Check', perms: ['workers.gatecheck'], icon: 'search' },
-  { key: 'workers', label: 'Workers', anyPerms: ['workers.read', 'workers.create_direct'], icon: 'users' },
+  { key: 'workers', label: 'Workers', anyPerms: ['workers.read', 'workers.bulk_import'], icon: 'users' },
   { key: 'attendance', label: 'Attendance', perms: ['workers.read', 'punches.read'], icon: 'calendar' },
   { key: 'exceptions', label: 'Exceptions', perms: ['punches.read'], icon: 'alert' },
   { key: 'timeguard', label: 'TimeGuard', perms: ['workers.read', 'punches.read'], icon: 'shield' },
@@ -256,6 +256,40 @@ function statCard(n, label, icon, variant) {
 }
 function emptyRow(cols, msg) { return `<tr><td colspan="${cols}" class="empty">${esc(msg || 'No data')}</td></tr>`; }
 function badge(status) { return `<span class="badge ${esc(status || '')}">${esc((status || '—').replace(/_/g, ' '))}</span>`; }
+
+// ---- Client-side pagination for a table whose rows are already fully loaded in one
+// API call (every list here is) - only the current page's <tr>s go into the DOM, plus a
+// small Prev/Next footer under the table, instead of dropping hundreds of rows in at once
+// (the Workers roster and the Audit log are the two that actually grow unbounded).
+// Keyed by the <tbody> element itself (not an id string), so navigating away and back
+// to the screen - which creates a brand new <tbody> - naturally forgets the old page
+// instead of carrying a stale page number into an unrelated screen visit.
+const _pagerPage = new WeakMap();
+function resetPager(tbody) { _pagerPage.delete(tbody); }
+function pageOf(tbody, rows, pageSize) {
+  const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
+  let page = _pagerPage.get(tbody) || 1;
+  if (page > totalPages) page = totalPages;
+  _pagerPage.set(tbody, page);
+  return { pageRows: rows.slice((page - 1) * pageSize, page * pageSize), page, totalPages };
+}
+// `rerender` is the screen's own render function (its existing `load`/`renderRows`) -
+// Prev/Next just update the stored page and call it again, so everything that function
+// already does (re-binding each row's click handlers etc.) still happens exactly as before.
+function renderPager(tbody, total, page, totalPages, pageSize, rerender) {
+  const wrap = tbody.closest('.table-wrap');
+  if (!wrap) return;
+  let footer = wrap.nextElementSibling;
+  if (!footer || !footer.classList.contains('pager')) { footer = document.createElement('div'); footer.className = 'pager'; wrap.insertAdjacentElement('afterend', footer); }
+  if (total <= pageSize) { footer.innerHTML = ''; return; }
+  const start = (page - 1) * pageSize + 1, end = Math.min(page * pageSize, total);
+  footer.innerHTML = `<span class="pager-info">${start}–${end} of ${total}</span>
+    <button type="button" class="btn secondary small" data-pg="prev" ${page <= 1 ? 'disabled' : ''}>‹ Prev</button>
+    <span class="pager-page">Page ${page} of ${totalPages}</span>
+    <button type="button" class="btn secondary small" data-pg="next" ${page >= totalPages ? 'disabled' : ''}>Next ›</button>`;
+  footer.querySelector('[data-pg="prev"]').onclick = () => { _pagerPage.set(tbody, page - 1); rerender(); };
+  footer.querySelector('[data-pg="next"]').onclick = () => { _pagerPage.set(tbody, page + 1); rerender(); };
+}
 
 // A nested magnitude bar: the neutral segment is `total` against `max`, the accent
 // segment layered on top is `active` against the same `max` — so "how big is this
@@ -358,8 +392,8 @@ async function renderDashboard(content) {
 
 // ---- Workers ----
 async function renderWorkers(content) {
-  const canBulkImport = state.permissions.includes('workers.create_direct');
-  // System Admin has workers.create_direct (so they can set up/onboard people in bulk)
+  const canBulkImport = state.permissions.includes('workers.bulk_import');
+  // System Admin can import workers in bulk
   // but deliberately not workers.read (no ongoing access to worker data) - so they get
   // only the bulk-import tool here, never the live roster/table.
   if (!state.permissions.includes('workers.read')) {
@@ -376,7 +410,10 @@ async function renderWorkers(content) {
   content.innerHTML = `
     <h2>Workers</h2>
     <p class="page-sub">Within your scope</p>
-    ${canBulkImport ? `<div class="actions-row" style="margin-bottom:14px"><button class="btn secondary small" id="bulkImportBtn">Bulk import (Excel)</button></div>` : ''}
+    <div class="actions-row" style="margin-bottom:14px">
+      ${canBulkImport ? `<button class="btn secondary small" id="bulkImportBtn">Bulk import (Excel)</button>` : ''}
+      <button class="btn secondary small" id="workersExportBtn">Export (Excel)</button>
+    </div>
     <div class="filter-bar">
       <div class="field"><label>Status</label>
         <select id="statusFilter">
@@ -399,9 +436,10 @@ async function renderWorkers(content) {
   let all = [];
   async function load() {
     const status = document.getElementById('statusFilter').value;
-    try { all = await api('/workers' + (status ? `?status=${encodeURIComponent(status)}` : '')); renderRows(); }
+    try { all = await api('/workers' + (status ? `?status=${encodeURIComponent(status)}` : '')); resetPager(document.querySelector('#workersTable tbody')); renderRows(); }
     catch (e) { document.querySelector('#workersTable tbody').innerHTML = emptyRow(6, e.message); }
   }
+  const WORKERS_PAGE_SIZE = 25;
   function renderRows() {
     const q = document.getElementById('searchBox').value.trim().toLowerCase();
     const loc = document.getElementById('locFilter').value;
@@ -411,14 +449,31 @@ async function renderWorkers(content) {
       (!q || (w.name || '').toLowerCase().includes(q) || (w.mobile || '').includes(q)) &&
       (!loc || w.location_name === loc) && (!ven || w.vendor_name === ven) && (!job || w.designation === job));
     const tbody = document.querySelector('#workersTable tbody');
-    tbody.innerHTML = rows.map(w => `<tr class="clickable" tabindex="0" role="button" data-id="${esc(w.id)}"><td>${esc(w.name || '(unnamed)')}</td><td>${esc(w.mobile || '—')}</td><td>${esc(w.vendor_name || '—')}</td><td>${esc(w.location_name || '—')}</td><td>${esc(w.designation || '—')}</td><td>${badge(w.status)}</td></tr>`).join('') || emptyRow(6, 'No workers found');
+    const { pageRows, page, totalPages } = pageOf(tbody, rows, WORKERS_PAGE_SIZE);
+    tbody.innerHTML = pageRows.map(w => `<tr class="clickable" tabindex="0" role="button" data-id="${esc(w.id)}"><td>${esc(w.name || '(unnamed)')}${w.access_blocked ? ' 🔒' : ''}</td><td>${esc(w.mobile || '—')}</td><td>${esc(w.vendor_name || '—')}</td><td>${esc(w.location_name || '—')}</td><td>${esc(w.designation || '—')}</td><td>${badge(w.status)}</td></tr>`).join('') || emptyRow(6, 'No workers found');
     tbody.querySelectorAll('tr[data-id]').forEach(tr => bindActivate(tr, () => openWorkerDrawer(tr.dataset.id, load)));
+    renderPager(tbody, rows.length, page, totalPages, WORKERS_PAGE_SIZE, renderRows);
   }
   document.getElementById('statusFilter').onchange = load;
-  ['locFilter', 'venFilter', 'jobFilter'].forEach(id => { document.getElementById(id).onchange = renderRows; });
-  document.getElementById('searchBox').oninput = renderRows;
+  ['locFilter', 'venFilter', 'jobFilter'].forEach(id => { document.getElementById(id).onchange = () => { resetPager(document.querySelector('#workersTable tbody')); renderRows(); }; });
+  document.getElementById('searchBox').oninput = () => { resetPager(document.querySelector('#workersTable tbody')); renderRows(); };
   const bulkBtn = document.getElementById('bulkImportBtn');
   if (bulkBtn) bulkBtn.onclick = () => openBulkImportDrawer(load);
+  // Exports exactly what's on screen right now — same status/location/vendor/job/search
+  // filters — so HR can match it against an external vendor roster/PDF.
+  document.getElementById('workersExportBtn').onclick = async (e) => {
+    const btn = e.currentTarget;
+    const params = new URLSearchParams();
+    const status = document.getElementById('statusFilter').value; if (status) params.set('status', status);
+    const loc = document.getElementById('locFilter').value; if (loc) params.set('location', loc);
+    const ven = document.getElementById('venFilter').value; if (ven) params.set('vendor', ven);
+    const job = document.getElementById('jobFilter').value; if (job) params.set('job', job);
+    const q = document.getElementById('searchBox').value.trim(); if (q) params.set('q', q);
+    btn.disabled = true; btn.textContent = 'Exporting…';
+    try { downloadBlob(await apiBlob('/workers/export.xlsx' + (params.toString() ? '?' + params.toString() : '')), 'workers-export.xlsx'); }
+    catch (err) { toast(err.message, 'error'); }
+    finally { btn.disabled = false; btn.textContent = 'Export (Excel)'; }
+  };
   load();
 }
 
@@ -523,6 +578,7 @@ async function openWorkerDrawer(id, onChange) {
     const canApprove = state.permissions.includes('workers.approve');
     const canFirstApprove = state.permissions.includes('workers.first_approve');
     const canManage = state.permissions.includes('workers.manage');
+    const canAssistIn = state.permissions.includes('punches.assist_in') && w.status === 'approved' && !w.access_blocked && !w.blacklisted;
     const canSendBackOrReject = (canApprove && w.status === 'pending') || (canFirstApprove && w.status === 'pending_admin');
     const docs = [
       { label: 'Photo', url: w.photo_data_url },
@@ -537,11 +593,13 @@ async function openWorkerDrawer(id, onChange) {
       <h2 style="margin-bottom:6px">${esc(w.name || 'Worker')}</h2>
       ${badge(w.status)}
       ${w.aadhaar_last4_mismatch ? `<div class="error-box" style="margin-top:10px">⚠️ Aadhaar last-4 entered at bulk import doesn't match the Aadhaar verified via DigiLocker — compare and resolve before approving.</div>` : ''}
+      ${w.access_blocked ? `<div class="error-box" style="margin-top:10px">🔒 Access blocked — can't log in from the app${w.access_blocked_reason ? `: ${esc(w.access_blocked_reason)}` : ''}</div>` : ''}
+      ${w.pan_number && !w.pan_verified ? `<div class="error-box" style="margin-top:10px">🪪 PAN not yet verified — no automated check is available (DigiLocker didn't confirm it). Compare the PAN card photo above against the Aadhaar name, then use "Verify PAN" below.${w.pan_ocr_name ? ` OCR read: <b>${esc(w.pan_ocr_name)}</b>.` : ''}${w.pan_tamper_note ? ` ⚠️ Tamper flag: ${esc(w.pan_tamper_note)}` : ''}</div>` : ''}
       ${docsHtml}
       <dl class="kv">
         <dt>Mobile</dt><dd>${esc(w.mobile || '—')}</dd>
         <dt>Vendor</dt><dd>${esc(w.vendor ? w.vendor.name : '—')}${w.vendor_code ? ` (code: ${esc(w.vendor_code)})` : ''}</dd>
-        <dt>Site</dt><dd>${esc(w.location ? w.location.name : '—')}</dd>
+        <dt>Site</dt><dd>${esc(w.location ? w.location.name : '—')}${w.roaming ? ' <span class="muted">(roaming — can punch in at any site)</span>' : ''}</dd>
         <dt>Designation</dt><dd>${esc(w.designation || '—')}</dd>
         <dt>Date of joining</dt><dd>${esc(w.doj || '—')}</dd>
         <dt>Qualification</dt><dd>${esc(EDUCATION_LABELS[w.qualification] || w.qualification || '—')}</dd>
@@ -554,13 +612,19 @@ async function openWorkerDrawer(id, onChange) {
         ${w.reject_reason ? `<dt>Rejected</dt><dd>${esc(w.reject_reason)}</dd>` : ''}
       </dl>
       <div class="actions-row">
+        ${canAssistIn ? '<button class="btn primary small" id="actAssistIn">Assist punch-in</button>' : ''}
         ${canFirstApprove && w.status === 'pending_admin' ? `<button class="btn primary small" id="actFirstApprove">First approve</button>` : ''}
         ${canApprove && w.status === 'pending' ? `<button class="btn primary small" id="actApprove">Approve</button>` : ''}
         ${canSendBackOrReject ? `<button class="btn secondary small" id="actSendBack">Send back</button><button class="btn danger small" id="actReject">Reject</button>` : ''}
         ${canManage && w.status === 'approved' ? `<button class="btn secondary small" id="actTransfer">Transfer</button><button class="btn secondary small" id="actResetDevice">Reset device</button><button class="btn danger small" id="actExit">Mark exited</button>` : ''}
+        ${canManage && w.status === 'approved' ? (w.roaming ? `<button class="btn secondary small" id="actDisableRoaming">Disable roaming</button>` : `<button class="btn secondary small" id="actEnableRoaming">Enable roaming</button>`) : ''}
+        ${canManage && w.pan_number && !w.pan_verified ? `<button class="btn secondary small" id="actVerifyPan">Verify PAN</button>` : ''}
+        ${canManage && !w.blacklisted ? (w.access_blocked ? `<button class="btn secondary small" id="actAllowAccess">Allow access</button>` : `<button class="btn danger small" id="actBlockAccess">Block access</button>`) : ''}
         ${canManage && ['draft', 'sent_back', 'rejected', 'exited'].includes(w.status) && !w.blacklisted ? `<button class="btn danger small" id="actDelete">Delete ${esc(w.status === 'draft' ? 'draft' : 'record')}</button>` : ''}
       </div>`;
     overlay.querySelector('.close').onclick = () => overlay.remove();
+
+    if (canAssistIn) overlay.querySelector('#actAssistIn').onclick = () => openAssistedPunch(w);
 
     const act = async (path, body) => {
       try { await api(`/workers/${id}/${path}`, { method: 'POST', body: body || {} }); toast('Done', 'success'); overlay.remove(); onChange && onChange(); }
@@ -600,7 +664,12 @@ async function openWorkerDrawer(id, onChange) {
       await act('exit', { exitDate: new Date().toISOString().slice(0, 10), reason: v.reason });
     }, 'Mark exited');
     const rd = overlay.querySelector('#actResetDevice'); if (rd) rd.onclick = () => openReasonPrompt('Reason for resetting this worker\'s bound device (lets them bind a new phone)', (reason) => act('reset-device', { reason }));
+    const vp = overlay.querySelector('#actVerifyPan'); if (vp) vp.onclick = () => openReasonPrompt('Note confirming you compared the PAN card photo against the Aadhaar name', (reason) => act('verify-pan', { reason }));
+    const blockAcc = overlay.querySelector('#actBlockAccess'); if (blockAcc) blockAcc.onclick = () => openReasonPrompt(`Reason for blocking ${w.name || 'this worker'}'s access — they'll be signed out right away and can't log in until you allow access again`, (reason) => act('access', { blocked: true, reason }));
+    const allowAcc = overlay.querySelector('#actAllowAccess'); if (allowAcc) allowAcc.onclick = async () => { if (!await openConfirmDialog(`Allow ${w.name || 'this worker'} to log in again?`, { confirmLabel: 'Allow access' })) return; await act('access', { blocked: false }); };
     const tr = overlay.querySelector('#actTransfer'); if (tr) tr.onclick = () => openTransferForm(id, w, () => { overlay.remove(); onChange && onChange(); });
+    const enRoam = overlay.querySelector('#actEnableRoaming'); if (enRoam) enRoam.onclick = async () => { if (!await openConfirmDialog(`Let ${w.name || 'this worker'} punch in from any registered site, not just ${w.location ? w.location.name : 'their assigned one'}?`, { confirmLabel: 'Enable roaming' })) return; await act('roaming', { roaming: true }); };
+    const disRoam = overlay.querySelector('#actDisableRoaming'); if (disRoam) disRoam.onclick = async () => { if (!await openConfirmDialog(`Restrict ${w.name || 'this worker'} back to punching in only at ${w.location ? w.location.name : 'their assigned site'}?`, { confirmLabel: 'Disable roaming' })) return; await act('roaming', { roaming: false }); };
     const del = overlay.querySelector('#actDelete'); if (del) del.onclick = () => openFormDialog(`Delete ${esc(w.name || 'this record')}?`, [{ id: 'reason', label: 'Reason (optional)', type: 'text' }], async (v) => {
       if (!await openConfirmDialog(`Permanently delete ${w.name || 'this record'}? This cannot be undone.`, { danger: true, confirmLabel: 'Delete permanently' })) return;
       await api(`/workers/${id}`, { method: 'DELETE', body: { reason: v.reason } });
@@ -610,6 +679,125 @@ async function openWorkerDrawer(id, onChange) {
     overlay.querySelector('.drawer').innerHTML = `<button class="close">&times;</button><div class="error-box">${esc(e.message)}</div>`;
     overlay.querySelector('.close').onclick = () => overlay.remove();
   }
+}
+
+function openAssistedRoster(onSaved) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'assisted-punch-dialog assisted-roster-dialog';
+  dialog.setAttribute('aria-labelledby', 'assistedRosterTitle');
+  dialog.innerHTML = `
+    <div class="assisted-roster-header">
+      <h2 id="assistedRosterTitle">Assist punch-in</h2>
+      <button type="button" class="btn secondary small" data-close>Close</button>
+    </div>
+    <div class="field"><label for="assistedSearch">Find a worker</label>
+      <input type="search" id="assistedSearch" placeholder="Name, mobile last 4, vendor or site" disabled />
+    </div>
+    <p class="assisted-roster-status" role="status">Loading your workers…</p>
+    <ul class="assisted-roster-list"></ul>`;
+  document.body.appendChild(dialog);
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  dialog.querySelector('[data-close]').onclick = () => dialog.close();
+  const search = dialog.querySelector('input');
+  const list = dialog.querySelector('ul');
+  const status = dialog.querySelector('[role="status"]');
+  const istTime = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });
+  dialog.showModal();
+  api('/punches/assisted-in/roster').then(roster => {
+    if (!dialog.open) return;
+    const renderRows = () => {
+      const query = search.value.trim().toLowerCase();
+      const matching = roster.filter(w => [w.name, w.mobile_last4, w.vendor, w.site].some(value => (value || '').toLowerCase().includes(query)));
+      status.textContent = matching.length ? `${matching.length} worker${matching.length === 1 ? '' : 's'} found` : query ? 'No workers match your search.' : 'No approved workers in your team.';
+      list.innerHTML = matching.map((w, index) => {
+        const detail = [w.site, w.vendor, w.mobile_last4 && `••${w.mobile_last4}`].filter(Boolean).join(' · ');
+        const reason = w.punched_in_at ? `Punched in at ${istTime.format(w.punched_in_at)} IST` : !w.site ? 'Site assignment needed' : !w.face_ready ? 'Verified photo needed' : '';
+        return `<li>
+          <div><strong>${esc(w.name || 'Unnamed worker')}</strong><span>${esc(detail)}</span></div>
+          ${reason ? `<span class="assisted-roster-state">${esc(reason)}</span>` : `<button class="btn secondary small" data-worker="${index}" aria-label="Punch in ${esc(w.name || 'worker')}">Punch in</button>`}
+        </li>`;
+      }).join('');
+      list.querySelectorAll('[data-worker]').forEach(button => {
+        button.onclick = () => {
+          const worker = matching[Number(button.dataset.worker)];
+          dialog.close();
+          openAssistedPunch(worker, onSaved);
+        };
+      });
+    };
+    search.disabled = false;
+    search.oninput = renderRows;
+    renderRows();
+  }).catch(error => { status.textContent = `Could not load workers. ${error.message}`; });
+}
+
+function openAssistedPunch(worker, onSaved) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'assisted-punch-dialog';
+  dialog.innerHTML = `
+    <h2 id="assistedPunchTitle">Punch in ${esc(worker.name)}</h2>
+    ${worker.site || worker.vendor ? `<p class="assisted-punch-meta">${esc([worker.site, worker.vendor].filter(Boolean).join(' · '))}</p>` : ''}
+    <p>At the work site, turn the camera toward the worker and capture their live selfie.</p>
+    <video autoplay muted playsinline aria-label="Live camera preview"></video>
+    <p role="status">Waiting for camera permission…</p>
+    <div class="actions-row">
+      <button class="btn primary" type="button" data-submit disabled>Capture and punch in</button>
+      <button class="btn secondary" type="button" data-close>Cancel</button>
+    </div>`;
+  dialog.setAttribute('aria-labelledby', 'assistedPunchTitle');
+  document.body.appendChild(dialog);
+  dialog.showModal();
+  const video = dialog.querySelector('video');
+  const status = dialog.querySelector('[role="status"]');
+  const submit = dialog.querySelector('[data-submit]');
+  const close = dialog.querySelector('[data-close]');
+  let stream;
+  let saving = false;
+  dialog.addEventListener('close', () => {
+    stream?.getTracks().forEach(track => track.stop());
+    dialog.remove();
+  }, { once: true });
+  dialog.addEventListener('cancel', event => { if (saving) event.preventDefault(); });
+  close.onclick = () => dialog.close();
+  video.onplaying = () => {
+    submit.disabled = false;
+    status.textContent = 'Camera ready.';
+  };
+  if (!navigator.mediaDevices?.getUserMedia || !navigator.geolocation) {
+    status.textContent = 'Open the HTTPS admin portal on a device with camera and location access.';
+    return;
+  }
+  navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false }).then(result => {
+    if (!dialog.open) { result.getTracks().forEach(track => track.stop()); return; }
+    stream = result;
+    video.srcObject = stream;
+  }).catch(() => { status.textContent = 'Camera unavailable. Allow camera access and reopen this screen.'; });
+  submit.onclick = async () => {
+    if (saving || !video.videoWidth) return;
+    saving = true;
+    submit.disabled = close.disabled = true;
+    status.textContent = 'Checking site location…';
+    try {
+      const { coords } = await new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }));
+      const frame = document.createElement('canvas');
+      const scale = Math.min(1, 960 / Math.max(video.videoWidth, video.videoHeight));
+      frame.width = Math.round(video.videoWidth * scale);
+      frame.height = Math.round(video.videoHeight * scale);
+      frame.getContext('2d').drawImage(video, 0, 0, frame.width, frame.height);
+      status.textContent = 'Verifying worker and recording punch…';
+      const result = await api('/punches/assisted-in', { method: 'POST', body: {
+        workerId: worker.id, lat: coords.latitude, lng: coords.longitude, accuracy: coords.accuracy, selfieDataUrl: frame.toDataURL('image/jpeg', 0.85),
+      } });
+      dialog.close();
+      toast(`Punch-in saved at ${result.location}`, 'success');
+      onSaved?.();
+    } catch (error) {
+      status.textContent = error instanceof Error ? error.message : 'Location unavailable. Check permissions and try again at the site.';
+      submit.disabled = close.disabled = false;
+    } finally {
+      saving = false;
+    }
+  };
 }
 
 async function openTransferForm(workerId, worker, onDone) {
@@ -661,9 +849,43 @@ async function renderRegularisations(content) {
       <div class="field"><label>Location</label><select id="regLoc"><option value="">All</option>${filterOpts.locations.map(l => `<option value="${esc(l.name)}">${esc(l.name)}</option>`).join('')}</select></div>
       <div class="field"><label>Vendor</label><select id="regVen"><option value="">All</option>${filterOpts.vendors.map(v => `<option value="${esc(v.name)}">${esc(v.name)}</option>`).join('')}</select></div>
     </div>
-    <div class="table-wrap"><table class="data"><thead><tr><th>Date</th><th>Worker</th><th>Vendor</th><th>Site</th><th>Reason</th><th>Raised by</th><th>Status</th>${canDecide ? '<th></th>' : ''}</tr></thead><tbody id="regBody"><tr><td colspan="8" class="empty">Loading…</td></tr></tbody></table></div>`;
+    ${canDecide ? `<div id="regBulkBar" class="bulk-bar" style="display:none">
+      <span id="regBulkCount"></span>
+      <button type="button" class="btn primary small" id="regBulkApprove">Approve selected</button>
+      <button type="button" class="btn danger small" id="regBulkReject">Reject selected</button>
+    </div>` : ''}
+    <div class="table-wrap"><table class="data"><thead><tr>${canDecide ? '<th><input type="checkbox" id="regSelectAll" aria-label="Select all pending" /></th>' : ''}<th>Date</th><th>Worker</th><th>Vendor</th><th>Site</th><th>Reason</th><th>Raised by</th><th>Status</th>${canDecide ? '<th></th>' : ''}</tr></thead><tbody id="regBody"><tr><td colspan="${canDecide ? 9 : 7}" class="empty">Loading…</td></tr></tbody></table></div>`;
   let workerInfo = {};
   try { (await api('/workers')).forEach(w => { workerInfo[w.id] = w; }); } catch (e) { /* non-fatal */ }
+  const cols = canDecide ? 9 : 7;
+  // Bulk approve/reject just loops the same single-row `/decide` call this screen already
+  // used one row at a time - no new backend endpoint, so every existing validation/audit-log
+  // entry still happens per request, just without a click per row (2026-11-21 follow-up to
+  // the "approvals should support bulk action" design review).
+  function updateRegBulkBar() {
+    const bar = document.getElementById('regBulkBar');
+    if (!bar) return;
+    const n = document.querySelectorAll('#regBody input.reg-sel:checked').length;
+    bar.style.display = n ? 'flex' : 'none';
+    if (n) document.getElementById('regBulkCount').textContent = `${n} selected`;
+  }
+  async function regBulkDecide(decision) {
+    const ids = [...document.querySelectorAll('#regBody input.reg-sel:checked')].map(cb => cb.dataset.id);
+    if (!ids.length) return;
+    const verb = decision === 'approved' ? 'Approve' : 'Reject';
+    if (!await openConfirmDialog(`${verb} ${ids.length} selected request${ids.length > 1 ? 's' : ''}?`, { confirmLabel: verb })) return;
+    let ok = 0; const fails = [];
+    for (const id of ids) {
+      try { await api(`/regularisations/${id}/decide`, { method: 'POST', body: { decision } }); ok++; }
+      catch (e) { fails.push(e.message); }
+    }
+    toast(fails.length ? `${ok} updated, ${fails.length} failed — ${fails[0]}` : `${ok} updated`, fails.length ? 'error' : 'success');
+    load();
+  }
+  if (canDecide) {
+    document.getElementById('regBulkApprove').onclick = () => regBulkDecide('approved');
+    document.getElementById('regBulkReject').onclick = () => regBulkDecide('rejected');
+  }
   async function load() {
     const status = document.getElementById('regStatus').value;
     const loc = document.getElementById('regLoc').value;
@@ -675,16 +897,24 @@ async function renderRegularisations(content) {
         return (!loc || (w && w.location_name === loc)) && (!ven || (w && w.vendor_name === ven));
       });
       document.getElementById('regBody').innerHTML = rows.map(r => { const w = workerInfo[r.worker_id]; return `<tr>
+        ${canDecide ? `<td>${r.status === 'pending' ? `<input type="checkbox" class="reg-sel" data-id="${esc(r.id)}" />` : ''}</td>` : ''}
         <td>${esc(r.date)}</td><td>${esc(w ? w.name : r.worker_id)}</td><td>${esc(w ? w.vendor_name || '—' : '—')}</td><td>${esc(w ? w.location_name || '—' : '—')}</td>
         <td>${esc(r.reason)}${r.ai_triage_note ? `<div class="muted" style="font-size:11.5px;margin-top:2px">🤖 ${esc(r.ai_triage_note)}</div>` : ''}</td>
         <td>${esc(r.maker)}</td><td>${badge(r.status)}</td>
         ${canDecide ? `<td>${r.status === 'pending' ? `<button class="btn primary small" data-id="${esc(r.id)}" data-d="approved">Approve</button> <button class="btn danger small" data-id="${esc(r.id)}" data-d="rejected">Reject</button>` : ''}</td>` : ''}
-      </tr>`; }).join('') || emptyRow(8, 'No requests');
+      </tr>`; }).join('') || emptyRow(cols, 'No requests');
       document.querySelectorAll('#regBody button[data-id]').forEach(b => b.onclick = async () => {
         try { await api(`/regularisations/${b.dataset.id}/decide`, { method: 'POST', body: { decision: b.dataset.d } }); toast('Updated', 'success'); load(); }
         catch (e) { toast(e.message, 'error'); }
       });
-    } catch (e) { document.getElementById('regBody').innerHTML = emptyRow(8, e.message); }
+      if (canDecide) {
+        document.querySelectorAll('#regBody input.reg-sel').forEach(cb => cb.onchange = updateRegBulkBar);
+        const selectAll = document.getElementById('regSelectAll');
+        selectAll.checked = false;
+        selectAll.onclick = () => { document.querySelectorAll('#regBody input.reg-sel').forEach(cb => { cb.checked = selectAll.checked; }); updateRegBulkBar(); };
+        updateRegBulkBar();
+      }
+    } catch (e) { document.getElementById('regBody').innerHTML = emptyRow(cols, e.message); }
   }
   ['regStatus', 'regLoc', 'regVen'].forEach(id => { document.getElementById(id).onchange = load; });
   load();
@@ -752,22 +982,34 @@ async function renderUsers(content) {
     <h2>Admin Users</h2>
     <p class="page-sub">HR / Finance / MIS / manager logins for this portal</p>
     <div class="actions-row" style="margin-bottom:14px"><button class="btn primary small" id="addUserBtn">+ Add user</button></div>
-    <div class="table-wrap"><table class="data"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th></th></tr></thead><tbody id="usersBody"><tr><td colspan="5" class="empty">Loading…</td></tr></tbody></table></div>`;
+    <div class="table-wrap"><table class="data"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Scope</th><th>Status</th><th></th></tr></thead><tbody id="usersBody"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody></table></div>`;
   let roles = [];
   try { roles = await api('/admin-users/roles'); } catch (e) { /* non-fatal, form just won't have options */ }
+  const [locations, vendors, jobs] = await Promise.all([
+    api('/locations').catch(() => []), api('/vendors').catch(() => []), api('/jobs').catch(() => []),
+  ]);
+  const locName = Object.fromEntries(locations.map(l => [l.id, l.name]));
+  const venName = Object.fromEntries(vendors.map(v => [v.id, v.name]));
+  const jobName = Object.fromEntries(jobs.map(j => [j.id, j.name]));
+  function scopeText(u) {
+    if (u.job_id) return `${jobName[u.job_id] || '?'} (every site)`;
+    if (u.location_id) return locName[u.location_id] || '?';
+    if (u.vendor_id) return venName[u.vendor_id] || '?';
+    return '—';
+  }
   async function load() {
     try {
       const rows = await api('/admin-users');
       document.getElementById('usersBody').innerHTML = rows.map(u => `<tr>
-        <td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${esc(roleLabel(u.role))}</td><td>${badge(u.status)}</td>
+        <td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${esc(roleLabel(u.role))}</td><td>${esc(scopeText(u))}</td><td>${badge(u.status)}</td>
         <td><button class="btn secondary small" data-reset="${esc(u.id)}">Reset password</button></td>
-      </tr>`).join('') || emptyRow(5, 'No admin users yet');
+      </tr>`).join('') || emptyRow(6, 'No admin users yet');
       document.querySelectorAll('#usersBody button[data-reset]').forEach(b => b.onclick = async () => {
         if (!await openConfirmDialog('Reset this user\'s password to a new temporary one?', { confirmLabel: 'Reset password' })) return;
         try { const r = await api(`/admin-users/${b.dataset.reset}/reset-password`, { method: 'POST', body: {} }); openSecretDialog('New temporary password', r.password, 'Share this with the user — it won\'t be shown again.'); }
         catch (e) { toast(e.message, 'error'); }
       });
-    } catch (e) { document.getElementById('usersBody').innerHTML = emptyRow(5, e.message); }
+    } catch (e) { document.getElementById('usersBody').innerHTML = emptyRow(6, e.message); }
   }
   document.getElementById('addUserBtn').onclick = () => openAddUserForm(roles, load);
   load();
@@ -775,8 +1017,8 @@ async function renderUsers(content) {
 
 async function openAddUserForm(roles, onChange) {
   const overlay = document.createElement('div'); overlay.className = 'overlay';
-  const [locations, vendors] = await Promise.all([
-    api('/locations').catch(() => []), api('/vendors').catch(() => []),
+  const [locations, vendors, jobs] = await Promise.all([
+    api('/locations').catch(() => []), api('/vendors').catch(() => []), api('/jobs').catch(() => []),
   ]);
   overlay.innerHTML = `<div class="drawer">
     <button class="close">&times;</button>
@@ -788,9 +1030,13 @@ async function openAddUserForm(roles, onChange) {
       <div class="field"><label>Role</label>
         <select id="nu_role" required>${roles.map(r => `<option value="${esc(r.id)}">${esc(r.label)}</option>`).join('')}</select>
       </div>
-      <div class="field" id="nu_locationWrap" style="display:none"><label>Location</label>
+      <div class="field" id="nu_locationWrap" style="display:none"><label>Site</label>
         <select id="nu_location"><option value="">Select…</option>${locations.map(l => `<option value="${esc(l.id)}">${esc(l.name)}</option>`).join('')}</select>
       </div>
+      <div class="field" id="nu_jobWrap" style="display:none"><label>Department</label>
+        <select id="nu_job"><option value="">Select…</option>${jobs.map(j => `<option value="${esc(j.id)}">${esc(j.name)}</option>`).join('')}</select>
+      </div>
+      <p class="muted" id="nu_scopeHint" style="display:none;margin:-6px 0 12px">A Team Lead sees either one site's workers (pick a Site) or one department's workers everywhere, across every site and vendor (pick a Department) — not both.</p>
       <div class="field" id="nu_vendorWrap" style="display:none"><label>Vendor</label>
         <select id="nu_vendor"><option value="">Select…</option>${vendors.map(v => `<option value="${esc(v.id)}">${esc(v.name)}</option>`).join('')}</select>
       </div>
@@ -804,7 +1050,10 @@ async function openAddUserForm(roles, onChange) {
   overlay.querySelector('.close').onclick = () => overlay.remove();
   function syncScopeFields() {
     const role = roles.find(r => r.id === document.getElementById('nu_role').value);
-    document.getElementById('nu_locationWrap').style.display = role && role.scope === 'location' ? '' : 'none';
+    const locationOrJob = role && role.scope === 'location_or_job';
+    document.getElementById('nu_locationWrap').style.display = (role && role.scope === 'location') || locationOrJob ? '' : 'none';
+    document.getElementById('nu_jobWrap').style.display = locationOrJob ? '' : 'none';
+    document.getElementById('nu_scopeHint').style.display = locationOrJob ? '' : 'none';
     document.getElementById('nu_vendorWrap').style.display = role && role.scope === 'vendor' ? '' : 'none';
   }
   document.getElementById('nu_role').onchange = syncScopeFields; syncScopeFields();
@@ -817,6 +1066,7 @@ async function openAddUserForm(roles, onChange) {
         phone: document.getElementById('nu_phone').value || undefined, role: document.getElementById('nu_role').value,
         locationId: document.getElementById('nu_location') ? document.getElementById('nu_location').value || undefined : undefined,
         vendorId: document.getElementById('nu_vendor') ? document.getElementById('nu_vendor').value || undefined : undefined,
+        jobId: document.getElementById('nu_job') ? document.getElementById('nu_job').value || undefined : undefined,
         password: document.getElementById('nu_password').value,
       } });
       toast('User created', 'success'); overlay.remove(); onChange && onChange();
@@ -858,47 +1108,85 @@ async function renderGateCheck(content) {
 // day's punch-in, month-wise, like a real muster roll). The old day log is still there as
 // a second tab, since it's still the right view for "what happened today specifically". ----
 async function renderAttendance(content, tab) {
-  tab = tab || 'monthly';
+  const canAssist = state.permissions.includes('punches.assist_in');
+  tab = tab || (state.user.role === 'vendor_coordinator' || state.user.role === 'site_hr' && canAssist ? 'day' : 'monthly');
   content.innerHTML = `
-    <h2>Attendance</h2>
-    <div class="filter-bar" style="margin-bottom:0">
-      <button class="btn ${tab === 'monthly' ? 'primary' : 'secondary'} small" data-tab="monthly">Monthly grid</button>
-      <button class="btn ${tab === 'day' ? 'primary' : 'secondary'} small" data-tab="day">Day log</button>
+    <div class="attendance-header">
+      <div><h2>Attendance</h2><p class="page-sub">Review worker punches by site and vendor.</p></div>
+      <div class="attendance-actions">
+        <div class="attendance-nav" role="group" aria-label="Attendance view">
+          <button class="btn small" aria-pressed="${tab === 'day'}" data-tab="day">Daily punches</button>
+          <button class="btn small" aria-pressed="${tab === 'monthly'}" data-tab="monthly">Monthly muster</button>
+        </div>
+        ${canAssist ? '<button type="button" class="btn primary" id="attAssistIn">Assist punch-in</button>' : ''}
+      </div>
     </div>
-    <div id="attTabBody" style="margin-top:16px"></div>`;
+    <div id="attTabBody"></div>`;
   content.querySelectorAll('button[data-tab]').forEach(b => b.onclick = () => renderAttendance(content, b.dataset.tab));
+  if (canAssist) content.querySelector('#attAssistIn').onclick = () => openAssistedRoster(() => {
+    if (tab === 'day') content.querySelector('#attRefresh')?.click();
+  });
   const body = document.getElementById('attTabBody');
   if (tab === 'day') return renderAttendanceDayLog(body);
   return renderAttendanceMonthly(body);
 }
 
 async function renderAttendanceDayLog(body) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kolkata', dateStyle: 'short' }).format(Date.now());
+  const punchTime = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });
   let filterOpts = { locations: [], vendors: [] };
-  try { filterOpts = await api('/reports/filters'); } catch (e) { /* non-fatal */ }
+  let filtersUnavailable = false;
+  try { filterOpts = await api('/reports/filters'); } catch (e) { filtersUnavailable = true; }
+  const locations = new Map(filterOpts.locations.map(l => [l.id, l.name]));
+  const vendors = new Map(filterOpts.vendors.map(v => [v.id, v.name]));
   body.innerHTML = `
-    <div class="filter-bar">
-      <div class="field"><label>Date</label><input type="date" id="attDate" value="${today}" /></div>
-      <div class="field"><label>Result</label><select id="attResult"><option value="">All</option><option value="ok">OK</option><option value="blocked">Blocked</option></select></div>
-      <div class="field"><label>Location</label><select id="attLoc"><option value="">All</option>${filterOpts.locations.map(l => `<option value="${esc(l.id)}">${esc(l.name)}</option>`).join('')}</select></div>
-      <div class="field"><label>Vendor</label><select id="attVen"><option value="">All</option>${filterOpts.vendors.map(v => `<option value="${esc(v.id)}">${esc(v.name)}</option>`).join('')}</select></div>
+    <div class="filter-bar attendance-filters">
+      <div class="field"><label for="attDate">Date (IST)</label><input type="date" id="attDate" value="${today}" required /></div>
+      <div class="field"><label for="attVen">Vendor</label><select id="attVen"><option value="">All vendors</option>${filterOpts.vendors.map(v => `<option value="${esc(v.id)}">${esc(v.name)}</option>`).join('')}</select></div>
+      <div class="field"><label for="attLoc">Site</label><select id="attLoc"><option value="">All sites</option>${filterOpts.locations.map(l => `<option value="${esc(l.id)}">${esc(l.name)}</option>`).join('')}</select></div>
+      <div class="field"><label for="attResult">Result</label><select id="attResult"><option value="">All results</option><option value="ok">Accepted</option><option value="blocked">Blocked</option></select></div>
+      <button type="button" class="btn secondary small" id="attRefresh">Refresh</button>
     </div>
-    <div class="table-wrap"><table class="data"><thead><tr><th>Time</th><th>Worker</th><th>Type</th><th>Result</th><th>Distance</th><th>Reason</th></tr></thead><tbody id="attLogBody"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody></table></div>`;
+    ${filtersUnavailable ? '<p class="error-box">Vendor and site filters could not load. Reopen Daily punches to retry.</p>' : ''}
+    <p class="attendance-summary" id="attSummary" role="status"></p>
+    <div class="table-wrap"><table class="data attendance-table"><thead><tr><th scope="col">Worker</th><th scope="col">Vendor</th><th scope="col">Punch site</th><th scope="col">Time (IST)</th><th scope="col">Punch</th><th scope="col">Result</th><th scope="col">Distance</th><th scope="col">Reason</th></tr></thead><tbody id="attLogBody"></tbody></table></div>`;
+  const dateInput = body.querySelector('#attDate');
+  const resultSelect = body.querySelector('#attResult');
+  const locationSelect = body.querySelector('#attLoc');
+  const vendorSelect = body.querySelector('#attVen');
+  const logBody = body.querySelector('#attLogBody');
+  const summary = body.querySelector('#attSummary');
+  const limit = 500;
+  let request = 0;
   async function load() {
-    const date = document.getElementById('attDate').value;
-    const result = document.getElementById('attResult').value;
-    const locationId = document.getElementById('attLoc').value;
-    const vendorId = document.getElementById('attVen').value;
-    const qs = new URLSearchParams({ date, ...(result ? { result } : {}), ...(locationId ? { locationId } : {}), ...(vendorId ? { vendorId } : {}) });
+    const current = ++request;
+    const date = dateInput.value;
+    summary.textContent = '';
+    if (!date) { logBody.innerHTML = emptyRow(8, 'Choose a date to view punches.'); return; }
+    const results = resultSelect.value;
+    const locationId = locationSelect.value;
+    const vendorId = vendorSelect.value;
+    const qs = new URLSearchParams({ date, limit, ...(results ? { result: results } : {}), ...(locationId ? { locationId } : {}), ...(vendorId ? { vendorId } : {}) });
+    logBody.innerHTML = emptyRow(8, 'Loading punches…');
     try {
       const rows = await api(`/punches?${qs}`);
-      document.getElementById('attLogBody').innerHTML = rows.map(p => `<tr>
-        <td class="t-nowrap">${fmtTime(p.ts)}</td><td>${esc(p.worker_name || p.worker_id)}</td><td>${esc(p.type)}</td>
-        <td>${badge(p.result)}</td><td>${p.distance_m != null ? Math.round(p.distance_m) + 'm' : '—'}</td><td>${esc(p.reason || '—')}</td>
-      </tr>`).join('') || emptyRow(6, 'No punches for this day');
-    } catch (e) { document.getElementById('attLogBody').innerHTML = emptyRow(6, e.message); }
+      if (current !== request) return;
+      const punchIns = rows.filter(p => p.result === 'ok' && p.type === 'in').length;
+      const punchOuts = rows.filter(p => p.result === 'ok' && p.type === 'out').length;
+      const blocked = rows.filter(p => p.result === 'blocked').length;
+      summary.textContent = `${punchIns} accepted in · ${punchOuts} accepted out · ${blocked} blocked${rows.length === limit ? ` · Latest ${limit} results shown. Narrow the filters for earlier punches.` : ''}`;
+      logBody.innerHTML = rows.map(p => `<tr>
+        <td><strong>${esc(p.worker_name || p.worker_id)}</strong></td><td>${esc(vendors.get(p.vendor_id) || '—')}</td><td>${esc(locations.get(p.location_id) || '—')}</td>
+        <td class="t-nowrap">${p.ts ? punchTime.format(p.ts) : '—'}</td><td class="t-nowrap">${p.type === 'in' ? 'Punch in' : p.type === 'out' ? 'Punch out' : esc(p.type)}</td>
+        <td>${p.result === 'ok' ? '<span class="badge approved">Accepted</span>' : p.result === 'blocked' ? '<span class="badge rejected">Blocked</span>' : badge(p.result)}</td>
+        <td class="t-nowrap">${p.distance_m != null ? Math.round(p.distance_m) + ' m' : '—'}</td><td>${esc(p.reason || '—')}</td>
+      </tr>`).join('') || emptyRow(8, 'No punches match these filters.');
+    } catch (e) {
+      if (current === request) logBody.innerHTML = emptyRow(8, `Could not load punches. ${e.message}`);
+    }
   }
-  ['attDate', 'attResult', 'attLoc', 'attVen'].forEach(id => { document.getElementById(id).onchange = load; });
+  [dateInput, resultSelect, locationSelect, vendorSelect].forEach(field => { field.onchange = load; });
+  body.querySelector('#attRefresh').onclick = load;
   load();
 }
 
@@ -1512,29 +1800,85 @@ async function renderLocationsTab(body) {
   document.getElementById('addLoc').onclick = () => openLocationForm(null, load);
   load();
 }
+// Delhi NCR - every TSG site so far is in this region, so a brand new site starts
+// centred somewhere useful instead of zoomed out to the whole world (Harpreet, 2026-11-21:
+// typing lat/lng by hand "har baar karna padega" was the complaint - click-to-place fixes
+// the entering part; the address search below fixes the finding-the-spot part).
+const SITE_MAP_DEFAULT = { lat: 28.6139, lng: 77.209 };
 function openLocationForm(l, onChange) {
   const overlay = document.createElement('div'); overlay.className = 'overlay';
+  const startLat = l ? l.lat : SITE_MAP_DEFAULT.lat, startLng = l ? l.lng : SITE_MAP_DEFAULT.lng;
   overlay.innerHTML = `<div class="drawer"><button class="close">&times;</button>
     <h2>${l ? 'Edit site' : 'Add site'}</h2>
     <form id="lForm">
       <div class="field"><label>Name</label><input id="l_name" value="${esc(l ? l.name : '')}" required /></div>
       <div class="field"><label>Brand</label><input id="l_brand" value="${esc(l ? l.brand || '' : '')}" /></div>
-      <div class="field"><label>Latitude</label><input id="l_lat" type="number" step="any" value="${l ? l.lat : ''}" required /></div>
-      <div class="field"><label>Longitude</label><input id="l_lng" type="number" step="any" value="${l ? l.lng : ''}" required /></div>
+      <div class="field" style="display:flex;gap:8px;align-items:flex-end">
+        <div style="flex:1"><label>Search for an address or area</label><input id="l_search" placeholder="e.g. Sector 34, Gurgaon" /></div>
+        <button type="button" class="btn secondary small" id="l_searchBtn">Search</button>
+      </div>
+      <div id="l_results"></div>
+      <p class="hint" style="margin:4px 0 10px">Click the map to drop the pin exactly on the site, or drag it. The fields below fill in automatically.</p>
+      <div id="l_map" class="map-box"></div>
+      <div class="field"><label>Latitude</label><input id="l_lat" type="number" step="any" value="${startLat}" required /></div>
+      <div class="field"><label>Longitude</label><input id="l_lng" type="number" step="any" value="${startLng}" required /></div>
       <div class="field"><label>Geofence radius (m)</label><input id="l_radius" type="number" value="${l ? l.radius : 150}" /></div>
       <div class="field"><label>GPS accuracy limit (m)</label><input id="l_accuracy" type="number" value="${l ? l.accuracy_limit : 100}" /></div>
       <button class="btn primary block" type="submit">Save</button>
     </form>
-    <p class="hint">Tip: open the site in Google Maps, right-click the exact spot, and copy the lat/lng shown.</p>
   </div>`;
   document.body.appendChild(overlay);
   overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
   overlay.querySelector('.close').onclick = () => overlay.remove();
+
+  const latEl = document.getElementById('l_lat'), lngEl = document.getElementById('l_lng'), radiusEl = document.getElementById('l_radius');
+  const map = L.map('l_map').setView([startLat, startLng], l ? 16 : 11);
+  // tile.openstreetmap.org started blocking this app's tile requests (their usage policy
+  // doesn't allow production apps hotlinking it directly) - switched to CARTO's free
+  // basemap tier, see credentials.env for the key's registration details.
+  L.tileLayer('https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png?key=cb1_5dcb_1_fcdacd797e44fca61a113b75', { maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/attributions">CARTO</a>' }).addTo(map);
+  const marker = L.marker([startLat, startLng], { draggable: true }).addTo(map);
+  const circle = L.circle([startLat, startLng], { radius: Number(radiusEl.value) || 150, color: '#4152d6', fillOpacity: 0.08 }).addTo(map);
+  // The drawer's slide-in is still animating when this runs, so Leaflet can measure a
+  // zero-width container and lay the tiles out wrong - re-measure once it's settled.
+  setTimeout(() => map.invalidateSize(), 150);
+  function setPoint(lat, lng, { pan } = {}) {
+    lat = Number(lat.toFixed(6)); lng = Number(lng.toFixed(6));
+    latEl.value = lat; lngEl.value = lng;
+    marker.setLatLng([lat, lng]); circle.setLatLng([lat, lng]);
+    if (pan) map.setView([lat, lng], Math.max(map.getZoom(), 16));
+  }
+  marker.on('dragend', () => { const p = marker.getLatLng(); setPoint(p.lat, p.lng); });
+  map.on('click', (e) => setPoint(e.latlng.lat, e.latlng.lng));
+  latEl.oninput = lngEl.oninput = () => {
+    const lat = Number(latEl.value), lng = Number(lngEl.value);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) { marker.setLatLng([lat, lng]); circle.setLatLng([lat, lng]); }
+  };
+  radiusEl.oninput = () => circle.setRadius(Number(radiusEl.value) || 150);
+
+  async function runSearch() {
+    const q = document.getElementById('l_search').value.trim();
+    const results = document.getElementById('l_results');
+    if (!q) return;
+    results.innerHTML = `<p class="hint">Searching…</p>`;
+    try {
+      // Nominatim's free public API - fine for this volume (a System Admin looking up a
+      // handful of new sites, triggered only by an explicit click, never as-you-type).
+      const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=5&countrycodes=in&q=${encodeURIComponent(q)}`);
+      const hits = await res.json();
+      if (!hits.length) { results.innerHTML = `<p class="hint">No matches - try a more specific place name, or just click the map.</p>`; return; }
+      results.innerHTML = `<div class="card" style="padding:4px;margin:0 0 10px">${hits.map((h, i) => `<div class="bar-row clickable" data-i="${i}" style="padding:8px 10px">${esc(h.display_name)}</div>`).join('')}</div>`;
+      results.querySelectorAll('[data-i]').forEach(row => row.onclick = () => { const h = hits[row.dataset.i]; setPoint(Number(h.lat), Number(h.lon), { pan: true }); results.innerHTML = ''; });
+    } catch (e) { results.innerHTML = `<p class="hint">Search failed - check your connection, or just click the map.</p>`; }
+  }
+  document.getElementById('l_searchBtn').onclick = runSearch;
+  document.getElementById('l_search').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); runSearch(); } };
+
   document.getElementById('lForm').onsubmit = async (e) => {
     e.preventDefault();
     const body = { name: document.getElementById('l_name').value, brand: document.getElementById('l_brand').value || undefined,
-      lat: Number(document.getElementById('l_lat').value), lng: Number(document.getElementById('l_lng').value),
-      radius: Number(document.getElementById('l_radius').value), accuracyLimit: Number(document.getElementById('l_accuracy').value) };
+      lat: Number(latEl.value), lng: Number(lngEl.value),
+      radius: Number(radiusEl.value), accuracyLimit: Number(document.getElementById('l_accuracy').value) };
     try {
       if (l) await api(`/locations/${l.id}`, { method: 'PUT', body }); else await api('/locations', { method: 'POST', body });
       toast('Saved', 'success'); overlay.remove(); onChange && onChange();
@@ -1670,15 +2014,19 @@ async function renderAudit(content) {
     const actions = [...new Set(all.map(a => a.action))].sort();
     document.getElementById('auAction').insertAdjacentHTML('beforeend', actions.map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join(''));
   } catch (e) { document.getElementById('auBody').innerHTML = emptyRow(4, e.message); return; }
+  const AUDIT_PAGE_SIZE = 25;
   function renderRows() {
     const action = document.getElementById('auAction').value;
     const q = document.getElementById('auSearch').value.trim().toLowerCase();
     const rows = all.filter(a => (!action || a.action === action) &&
       (!q || (a.user || '').toLowerCase().includes(q) || (a.detail || '').toLowerCase().includes(q)));
-    document.getElementById('auBody').innerHTML = rows.map(a => `<tr><td class="t-nowrap">${fmtDateTime(a.ts)}</td><td class="t-nowrap">${esc(a.user)}</td><td class="t-nowrap">${esc(a.action)}</td><td>${esc(a.detail || '—')}</td></tr>`).join('') || emptyRow(4, 'No entries');
+    const tbody = document.getElementById('auBody');
+    const { pageRows, page, totalPages } = pageOf(tbody, rows, AUDIT_PAGE_SIZE);
+    tbody.innerHTML = pageRows.map(a => `<tr><td class="t-nowrap">${fmtDateTime(a.ts)}</td><td class="t-nowrap">${esc(a.user)}</td><td class="t-nowrap">${esc(a.action)}</td><td>${esc(a.detail || '—')}</td></tr>`).join('') || emptyRow(4, 'No entries');
+    renderPager(tbody, rows.length, page, totalPages, AUDIT_PAGE_SIZE, renderRows);
   }
-  document.getElementById('auAction').onchange = renderRows;
-  document.getElementById('auSearch').oninput = renderRows;
+  document.getElementById('auAction').onchange = () => { resetPager(document.getElementById('auBody')); renderRows(); };
+  document.getElementById('auSearch').oninput = () => { resetPager(document.getElementById('auBody')); renderRows(); };
   renderRows();
 }
 

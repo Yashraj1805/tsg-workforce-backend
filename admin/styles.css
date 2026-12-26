@@ -161,6 +161,45 @@ table.data tr.clickable { cursor: pointer; }
 .filter-bar { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; align-items: flex-end; }
 .filter-bar .field { margin-bottom: 0; min-width: 140px; }
 .filter-bar .field select, .filter-bar .field input { width: 100%; padding: 8px 10px; border: 1.5px solid var(--border); border-radius: 8px; }
+.attendance-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+.attendance-header .page-sub { margin: 0; }
+.attendance-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.attendance-nav { display: inline-flex; gap: 4px; padding: 4px; border: 1px solid var(--border); border-radius: 10px; background: var(--card-bg); }
+.attendance-nav .btn { min-height: 34px; color: var(--muted); background: transparent; }
+.attendance-nav .btn:hover, .attendance-nav .btn[aria-pressed="true"] { color: var(--primary-dark); background: var(--primary-tint); }
+.attendance-filters { padding: 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card-bg); }
+.attendance-filters .field { flex: 1 1 140px; }
+.attendance-filters .btn { min-height: 36px; }
+.attendance-summary { margin: 0 0 10px; min-height: 1.4em; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.attendance-table { font-variant-numeric: tabular-nums; }
+.assisted-punch-dialog { width: min(430px, calc(100% - 24px)); color: var(--text); padding: 20px; border: 1px solid var(--border); border-radius: var(--radius); }
+.assisted-punch-dialog::backdrop { background: rgb(27 30 61 / 55%); }
+.assisted-punch-dialog h2 { margin: 0; font-size: 19px; }
+.assisted-punch-dialog video { display: block; width: 100%; max-height: 44vh; min-height: 120px; background: var(--text); border-radius: var(--radius); }
+.assisted-punch-meta { color: var(--muted); margin: 4px 0 0; }
+.assisted-roster-dialog { width: min(570px, calc(100% - 24px)); }
+.assisted-roster-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 18px; }
+.assisted-roster-status { color: var(--muted); margin: 0 0 8px; font-size: 13px; }
+.assisted-roster-list { padding: 0; margin: 0; list-style: none; max-height: min(50dvh, 420px); overflow: auto; }
+.assisted-roster-list li { padding: 12px 2px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; border-top: 1px solid var(--border); }
+.assisted-roster-list li > div { flex: 1 1 170px; min-width: 0; overflow-wrap: anywhere; }
+.assisted-roster-list li > div span, .assisted-roster-state { color: var(--muted); font-size: 13px; }
+.assisted-roster-list li > div span { display: block; margin-top: 3px; }
+.assisted-roster-list .btn { min-height: 36px; }
+
+/* ---- Site-location picker map (Add/Edit site) ---- */
+.map-box { width: 100%; height: 240px; border-radius: var(--radius); overflow: hidden; margin: 0 0 14px; border: 1.5px solid var(--border); }
+
+/* ---- Pager (under a paginated table) ---- */
+.pager { display: flex; align-items: center; gap: 12px; margin: -4px 0 18px; padding: 8px 2px; font-size: 12.5px; color: var(--muted); }
+.pager .pager-info { white-space: nowrap; }
+.pager .pager-page { white-space: nowrap; }
+.pager .btn { padding: 5px 10px; }
+
+/* ---- Bulk-action bar (appears above a table once ≥1 row is checked) ---- */
+.bulk-bar { display: flex; align-items: center; gap: 10px; background: var(--primary-tint); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 14px; margin-bottom: 12px; font-size: 13px; font-weight: 600; color: var(--primary-dark); }
+.bulk-bar .btn { margin-left: auto; }
+.bulk-bar .btn + .btn { margin-left: 0; }
 
 /* ---- Modal / detail drawer ---- */
 .overlay { position: fixed; inset: 0; background: rgba(20,22,50,0.4); display: flex; justify-content: flex-end; z-index: 30; }
