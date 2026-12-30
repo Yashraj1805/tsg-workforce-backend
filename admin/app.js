@@ -81,9 +81,22 @@ function doLogout(silent) {
 }
 
 // ---- Login ----
+// Decorative panel beside the sign-in / change-password form: a month of attendance squares.
+function loginSide() {
+  const off = [6, 13, 20, 27], late = [9, 24], open = [32, 33, 34];
+  const cells = Array.from({ length: 35 }, (_, i) => {
+    const x = (i % 7) * 62, y = Math.floor(i / 7) * 62;
+    const fill = open.includes(i) || off.includes(i) ? '#c3dcf3' : late.includes(i) ? '#fbe7a6' : '#fff';
+    const tick = fill === '#fff' ? `<path d="m${x + 17} ${y + 27} 7 7 13-14" stroke="#5b9a78"/>` : '';
+    return `<rect x="${x}" y="${y}" width="54" height="54" rx="13" fill="${fill}"/>${tick}`;
+  }).join('');
+  return `<div class="login-side"><p>Attendance, approvals and vendor bills in one place.</p>
+    <svg viewBox="0 0 426 302" fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${cells}</svg></div>`;
+}
 function renderLogin(err) {
   document.getElementById('app').innerHTML = `
     <div class="login-wrap">
+      ${loginSide()}
       <div class="login-card">
         <h1>TSG Workforce</h1>
         <p class="sub">Admin Portal — sign in with your TSG email</p>
@@ -117,6 +130,7 @@ function renderLogin(err) {
 function renderChangePassword(forced) {
   document.getElementById('app').innerHTML = `
     <div class="login-wrap">
+      ${loginSide()}
       <div class="login-card">
         <h1>Set a new password</h1>
         <p class="sub">${forced ? 'You\'re signed in with a temporary password — set your own to continue.' : 'Change your password'}</p>
@@ -190,6 +204,17 @@ const NAV = [
 const EDUCATION_LABELS = { none: 'No schooling', primary: 'Up to 5th', '8th': '8th pass', '10th': '10th pass', '12th': '12th pass', iti: 'ITI / Diploma', graduate: 'Graduate or above' };
 const EXPERIENCE_LABELS = { '0-1': 'New / under 1 year', '1-3': '1 – 3 years', '3-5': '3 – 5 years', '5+': 'More than 5 years' };
 
+// Sidebar headings, shown above the first visible item of each run. Order stays as in NAV.
+const NAV_GROUPS = {
+  dashboard: 'Overview', 'gate-check': 'Overview',
+  workers: 'People', attendance: 'People', exceptions: 'People', timeguard: 'People', regularisations: 'People', requests: 'People',
+  'vendor-bill': 'Billing and reports', reports: 'Billing and reports', 'ask-ai': 'Billing and reports',
+  masters: 'Setup', kiosks: 'Setup', emails: 'Setup', audit: 'Setup', users: 'Setup',
+};
+function navGroupLabel(items, i) {
+  const g = NAV_GROUPS[items[i].key];
+  return g && (i === 0 || NAV_GROUPS[items[i - 1].key] !== g) ? `<div class="nav-group">${g}</div>` : '';
+}
 function navVisible(n) { return n.anyPerms ? n.anyPerms.some(p => state.permissions.includes(p)) : n.perms.every(p => state.permissions.includes(p)); }
 function defaultRoute() { const first = NAV.find(navVisible); return first ? first.key : 'dashboard'; }
 
@@ -200,13 +225,20 @@ function renderShell() {
     <div class="sidebar-backdrop" id="backdrop"></div>
     <div class="shell">
       <aside class="sidebar" id="sidebar">
-        <div class="brand">TSG Workforce<span class="sub">Admin Portal</span></div>
-        <nav>${items.map(n => `<a href="#${n.key}" data-key="${n.key}">${svgIcon(n.icon)}<span>${n.label}</span></a>`).join('') || '<p style="padding:10px;color:#9ba0d6;font-size:12.5px">No sections available for your role.</p>'}</nav>
+        <div class="brand"><span class="brand-mark">${svgIcon('users')}</span><span>TSG Workforce<span class="sub">Admin Portal</span></span></div>
+        <nav>${items.map((n, i) => `${navGroupLabel(items, i)}<a href="#${n.key}" data-key="${n.key}">${svgIcon(n.icon)}<span>${n.label}</span></a>`).join('') || '<p style="padding:10px;color:var(--muted);font-size:13px">No sections available for your role.</p>'}</nav>
         <div class="userbox">
-          <div class="name">${esc(state.user.name || state.user.email)}</div>
-          <div class="role">${esc(roleLabel(state.user.role))}</div>
-          <button class="btn secondary small block" id="changePwBtn" style="margin-bottom:6px">Change password</button>
-          <button class="btn secondary small block" id="logoutBtn">Sign out</button>
+          <div class="user-line">
+            <div class="avatar" aria-hidden="true">${esc((state.user.name || state.user.email || '?').trim().charAt(0).toUpperCase())}</div>
+            <div>
+              <div class="name">${esc(state.user.name || state.user.email)}</div>
+              <div class="role">${esc(roleLabel(state.user.role))}</div>
+            </div>
+          </div>
+          <div class="user-actions">
+            <button class="btn secondary small" id="changePwBtn">Change password</button>
+            <button class="btn secondary small" id="logoutBtn">Sign out</button>
+          </div>
         </div>
       </aside>
       <main class="main">
@@ -248,13 +280,47 @@ function renderRoute(key) {
   content.innerHTML = '<div class="empty">Not found</div>';
 }
 
-function statCard(n, label, icon, variant) {
-  return `<div class="stat-card${variant ? ' v-' + variant : ''}">
+function statCard(n, label, icon, variant, list) {
+  return `<div class="stat-card${variant ? ' v-' + variant : ''}${list ? ' clickable' : ''}"${list ? ` tabindex="0" role="button" data-list="${list}"` : ''}>
     ${icon ? `<div class="stat-icon">${svgIcon(icon)}</div>` : ''}
     <div class="stat-body"><div class="n">${n}</div><div class="l">${esc(label)}</div></div>
   </div>`;
 }
 function emptyRow(cols, msg) { return `<tr><td colspan="${cols}" class="empty">${esc(msg || 'No data')}</td></tr>`; }
+// ---- Table cells: one look for people, things, dates and row buttons in every table.
+const NO_VALUE = '<span class="none">—</span>';
+function val(v) { return v == null || v === '' || v === '—' ? NO_VALUE : esc(v); }
+function personCell(name, sub, extra) {
+  const label = String(name || '(unnamed)');
+  const words = label.replace(/@.*/, '').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const initials = ((words[0] || '?').charAt(0) + (words.length > 1 ? words[words.length - 1].charAt(0) : '')).toUpperCase();
+  const tone = [...label].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 997, 7) % 6;
+  return `<div class="cell-id"><span class="cell-mark tone-${tone}" aria-hidden="true">${/\p{L}/u.test(initials) && name ? esc(initials) : svgIcon('users')}</span><div><div class="cell-main">${esc(label)}${extra || ''}</div>${sub ? `<div class="cell-sub">${esc(sub)}</div>` : ''}</div></div>`;
+}
+function thingCell(name, icon, sub) {
+  return `<div class="cell-id"><span class="cell-mark square" aria-hidden="true">${svgIcon(icon)}</span><div><div class="cell-main">${esc(name)}</div>${sub ? `<div class="cell-sub">${esc(sub)}</div>` : ''}</div></div>`;
+}
+function whenCell(ts) {
+  if (!ts) return NO_VALUE;
+  return `<div class="cell-main">${esc(new Date(ts).toLocaleDateString([], { day: '2-digit', month: 'short', year: 'numeric' }))}</div><div class="cell-sub">${esc(fmtTime(ts))}</div>`;
+}
+function dayText(s) {
+  const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(s || '');
+  return m ? new Date(+m[1], m[2] - 1, +m[3]).toLocaleDateString([], { day: '2-digit', month: 'short', year: 'numeric' }) : (s || '');
+}
+// Audit actions are stored as codes (admin_login_failed); show them as words, coloured by kind.
+const ACTION_WORDS = { pan: 'PAN', kyc: 'KYC', qr: 'QR', otp: 'OTP', sms: 'SMS', hr: 'HR', ota: 'OTA', db: 'database', gps: 'GPS', digilocker: 'DigiLocker', aadhaar: 'Aadhaar', sendback: 'send back', regularisation: 'missed punch' };
+function actionLabel(a) { const t = String(a || '—').split('_').filter(Boolean).map(w => ACTION_WORDS[w] || w).join(' '); return t.charAt(0).toUpperCase() + t.slice(1); }
+// Punch reasons can be a code (fake_gps) or a written sentence; only codes are reworded.
+function reasonText(s) { return /^[a-z]+(_[a-z]+)*$/.test(s || '') ? actionLabel(s) : s; }
+function actionTone(a) {
+  if (/fail|block|mismatch|forged|reject|alert|delete|flag/.test(a)) return 'bad';
+  if (/login|logout|password/.test(a)) return 'blue';
+  if (/^(kiosk_|assisted_)?punch|approve|verified|restore|confirmed|activated/.test(a)) return 'good';
+  if (/^(add|edit|change|set|reset|promote|transfer|exit|raise|submit|bootstrap)_|settings|status|lock/.test(a)) return 'violet';
+  return 'plain';
+}
+function actionTag(a) { return `<span class="tag tag-${actionTone(String(a || ''))}" title="${esc(a)}">${esc(actionLabel(a))}</span>`; }
 function badge(status) { return `<span class="badge ${esc(status || '')}">${esc((status || '—').replace(/_/g, ' '))}</span>`; }
 
 // ---- Client-side pagination for a table whose rows are already fully loaded in one
@@ -294,9 +360,9 @@ function renderPager(tbody, total, page, totalPages, pageSize, rerender) {
 // A nested magnitude bar: the neutral segment is `total` against `max`, the accent
 // segment layered on top is `active` against the same `max` — so "how big is this
 // vendor/location" and "how much of it is active" read off one shared scale.
-function barRow(kind, label, r, max, clickable) {
+function barRow(kind, label, r, max, clickable, vendor) {
   const pct = (n) => Math.max(0, Math.min(100, Math.round(n / max * 100)));
-  return `<div class="bar-row${clickable ? ' clickable' : ''}"${clickable ? ` tabindex="0" role="button" data-kind="${esc(kind)}" data-value="${esc(label)}"` : ''}>
+  return `<div class="bar-row${clickable ? ' clickable' : ''}"${clickable ? ` tabindex="0" role="button" data-kind="${esc(kind)}" data-value="${esc(label)}"${vendor != null ? ` data-vendor="${esc(vendor)}"` : ''}` : ''}>
     <div class="bar-row-top">
       <span class="bar-row-label">${esc(label)}</span>
       <span class="bar-row-nums">${r.total != null ? `<b>${r.total}</b> total · ` : ''}${r.active} active${r.punchedIn != null ? ` · ${r.punchedIn} in / ${r.punchedOut} out` : ''}</span>
@@ -310,6 +376,7 @@ async function renderDashboard(content) {
   let filterOpts = { brands: [], locations: [], vendors: [], jobs: [] };
   try { filterOpts = await api('/reports/filters'); } catch (e) { /* non-fatal */ }
   content.innerHTML = `
+    <div class="dash-hero">
     <h2>Dashboard</h2>
     <p class="page-sub" id="dashDate">Loading…</p>
     <div class="filter-bar">
@@ -317,6 +384,7 @@ async function renderDashboard(content) {
       <div class="field"><label>Location</label><select id="dLoc"><option value="">All</option>${filterOpts.locations.map(l => `<option value="${esc(l.id)}">${esc(l.name)}</option>`).join('')}</select></div>
       <div class="field"><label>Vendor</label><select id="dVen"><option value="">All</option>${filterOpts.vendors.map(v => `<option value="${esc(v.id)}">${esc(v.name)}</option>`).join('')}</select></div>
       <div class="field"><label>Job</label><select id="dJob"><option value="">All</option>${filterOpts.jobs.map(j => `<option value="${esc(j.id)}">${esc(j.name)}</option>`).join('')}</select></div>
+    </div>
     </div>
     <div id="dashBody"><div class="empty">Loading…</div></div>`;
   function query() {
@@ -330,6 +398,7 @@ async function renderDashboard(content) {
   async function load() {
     const body = document.getElementById('dashBody');
     try {
+      const shown = Object.fromEntries(new URLSearchParams(query())); // the filters these numbers were counted with
       const dash = await api('/reports/dashboard' + (query() ? `?${query()}` : ''));
       document.getElementById('dashDate').textContent = dash.date;
       const maxLoc = Math.max(1, ...dash.byLocation.map(r => r.total));
@@ -340,15 +409,15 @@ async function renderDashboard(content) {
       body.innerHTML = `
         <p class="stat-group-label">Today</p>
         <div class="stat-row">
-          ${statCard(dash.active, 'Active workers', 'users')}
-          ${statCard(dash.punchedIn, 'Punched in today', 'calendar', 'accent')}
-          ${statCard(dash.stillIn, 'Still on site', 'clock', 'accent')}
-          ${statCard(dash.notPunched, 'Not punched in', 'alert', 'warn')}
+          ${statCard(dash.active, 'Active workers', 'users', '', 'active')}
+          ${statCard(dash.punchedIn, 'Punched in today', 'calendar', 'accent', 'punchedIn')}
+          ${statCard(dash.stillIn, 'Still on site', 'clock', 'accent', 'stillIn')}
+          ${statCard(dash.notPunched, 'Not punched in', 'alert', 'warn', 'notPunched')}
         </div>
         <p class="stat-group-label">Needs attention</p>
         <div class="stat-row">
-          ${statCard(dash.pendingApprovals, 'Pending approvals', 'file', 'warn')}
-          ${statCard(dash.blocked, 'Blocked attempts', 'shield', 'bad')}
+          ${statCard(dash.pendingApprovals, 'Pending approvals', 'file', 'warn', 'pending')}
+          ${statCard(dash.blocked, 'Blocked attempts', 'shield', 'bad', 'blocked')}
         </div>
         <div class="card">
           <div class="section-head"><div class="sec-icon">${svgIcon('mapPin')}</div><div><h3>By location — who's where</h3><p class="page-sub">Click a location to see the worker list</p></div></div>
@@ -359,11 +428,11 @@ async function renderDashboard(content) {
           ${dash.byVendor.map(r => barRow('vendor', r.vendor, r, maxVen, true)).join('') || '<div class="empty">No data</div>'}
         </div>
         <div class="card">
-          <div class="section-head"><div class="sec-icon">${svgIcon('briefcase')}</div><div><h3>By department (vendor-wise)</h3><p class="page-sub">Active outsourced workers, by job/designation within each vendor</p></div></div>
+          <div class="section-head"><div class="sec-icon">${svgIcon('briefcase')}</div><div><h3>By department (vendor-wise)</h3><p class="page-sub">Active outsourced workers, by job/designation within each vendor. Click a department to see the worker list</p></div></div>
           ${Object.keys(jobsByVendor).sort().map(v => `
             <div class="dept-vendor-group">
               <p class="dept-vendor-name">${esc(v)}</p>
-              ${jobsByVendor[v].map(r => barRow(null, r.job, r, maxJob, false)).join('')}
+              ${jobsByVendor[v].map(r => barRow('job', r.job, r, maxJob, true, v)).join('')}
             </div>`).join('') || '<div class="empty">No data</div>'}
         </div>
         <div class="card">
@@ -373,7 +442,10 @@ async function renderDashboard(content) {
             <button class="btn secondary small" id="dlMuster">Muster roll (this month) .xlsx</button>
           </div>
         </div>`;
-      body.querySelectorAll('[data-kind]').forEach(el => bindActivate(el, () => openWorkforceListDrawer(el.dataset.kind, el.dataset.value)));
+      body.querySelectorAll('[data-kind]').forEach(el => bindActivate(el, () => (el.dataset.kind === 'job'
+        ? openDashboardListDrawer('job', dash.date, shown, { job: el.dataset.value, vendor: el.dataset.vendor })
+        : openWorkforceListDrawer(el.dataset.kind, el.dataset.value))));
+      body.querySelectorAll('[data-list]').forEach(el => bindActivate(el, () => openDashboardListDrawer(el.dataset.list, dash.date, shown)));
       document.getElementById('dlAttendance').onclick = async () => {
         const to = new Date().toISOString().slice(0, 10);
         const from = new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10);
@@ -432,12 +504,12 @@ async function renderWorkers(content) {
       <div class="field"><label>Job</label><select id="jobFilter"><option value="">All</option>${filterOpts.jobs.map(j => `<option value="${esc(j.name)}">${esc(j.name)}</option>`).join('')}</select></div>
       <div class="field" style="flex:1"><label>Search</label><input id="searchBox" placeholder="Name or mobile" /></div>
     </div>
-    <div class="table-wrap"><table class="data" id="workersTable"><thead><tr><th>Name</th><th>Mobile</th><th>Vendor</th><th>Site</th><th>Department</th><th>Status</th></tr></thead><tbody><tr><td colspan="6" class="empty">Loading…</td></tr></tbody></table></div>`;
+    <div class="table-wrap"><table class="data" id="workersTable"><thead><tr><th>Worker</th><th>Vendor</th><th>Site</th><th>Department</th><th>Status</th></tr></thead><tbody><tr><td colspan="5" class="empty">Loading…</td></tr></tbody></table></div>`;
   let all = [];
   async function load() {
     const status = document.getElementById('statusFilter').value;
     try { all = await api('/workers' + (status ? `?status=${encodeURIComponent(status)}` : '')); resetPager(document.querySelector('#workersTable tbody')); renderRows(); }
-    catch (e) { document.querySelector('#workersTable tbody').innerHTML = emptyRow(6, e.message); }
+    catch (e) { document.querySelector('#workersTable tbody').innerHTML = emptyRow(5, e.message); }
   }
   const WORKERS_PAGE_SIZE = 25;
   function renderRows() {
@@ -450,7 +522,7 @@ async function renderWorkers(content) {
       (!loc || w.location_name === loc) && (!ven || w.vendor_name === ven) && (!job || w.designation === job));
     const tbody = document.querySelector('#workersTable tbody');
     const { pageRows, page, totalPages } = pageOf(tbody, rows, WORKERS_PAGE_SIZE);
-    tbody.innerHTML = pageRows.map(w => `<tr class="clickable" tabindex="0" role="button" data-id="${esc(w.id)}"><td>${esc(w.name || '(unnamed)')}${w.access_blocked ? ' 🔒' : ''}</td><td>${esc(w.mobile || '—')}</td><td>${esc(w.vendor_name || '—')}</td><td>${esc(w.location_name || '—')}</td><td>${esc(w.designation || '—')}</td><td>${badge(w.status)}</td></tr>`).join('') || emptyRow(6, 'No workers found');
+    tbody.innerHTML = pageRows.map(w => `<tr class="clickable" tabindex="0" role="button" data-id="${esc(w.id)}"><td>${personCell(w.name, w.mobile, w.access_blocked ? ' 🔒' : '')}</td><td>${val(w.vendor_name)}</td><td>${val(w.location_name)}</td><td>${val(w.designation)}</td><td>${badge(w.status)}</td></tr>`).join('') || emptyRow(5, 'No workers found');
     tbody.querySelectorAll('tr[data-id]').forEach(tr => bindActivate(tr, () => openWorkerDrawer(tr.dataset.id, load)));
     renderPager(tbody, rows.length, page, totalPages, WORKERS_PAGE_SIZE, renderRows);
   }
@@ -523,7 +595,7 @@ async function openBulkImportDrawer(onChange) {
           ${statCard(r.counts.error, 'Need fixing', 'alert', 'bad')}
         </div>
         <div class="table-wrap"><table class="data"><thead><tr><th>Row</th><th>Name</th><th>Mobile</th><th>Vendor</th><th>Site</th><th>Job</th><th>Status</th></tr></thead>
-        <tbody>${r.rows.map(row => `<tr><td>${row.rowNumber}</td><td>${esc(row.name || '—')}</td><td>${esc(row.mobile || '—')}</td><td>${esc(row.vendor || '—')}</td><td>${esc(row.location || '—')}</td><td>${esc(row.job || '—')}</td>
+        <tbody>${r.rows.map(row => `<tr><td class="cell-sub">${row.rowNumber}</td><td class="cell-main">${val(row.name)}</td><td>${val(row.mobile)}</td><td>${val(row.vendor)}</td><td>${val(row.location)}</td><td>${val(row.job)}</td>
           <td>${row.status === 'ok' ? badge('approved') : row.status === 'duplicate' ? badge('pending') : badge('rejected')}${row.errors.length ? `<div class="muted" style="font-size:11.5px;margin-top:2px">${esc(row.errors.join('; '))}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>
         <div class="actions-row" style="margin-top:16px">
           <button type="button" class="btn primary" id="biCommit" ${r.counts.ok ? '' : 'disabled'}>Import ${r.counts.ok} worker${r.counts.ok === 1 ? '' : 's'}</button>
@@ -546,6 +618,67 @@ async function openBulkImportDrawer(onChange) {
 // "Who's where" drill-down from the Dashboard's by-location / by-vendor tables — every
 // worker (any status) matching that location or vendor name, so a total-headcount click
 // shows exactly who makes up that number, not just the active ones.
+// The people (or blocked attempts) behind one dashboard number. Mirrors the counting rules
+// and filters of dashboard() in src/services/reports.js, so list and number agree.
+const DASH_LISTS = {
+  active: { title: 'Active workers', note: 'approved and not exited', none: 'No active workers' },
+  punchedIn: { title: 'Punched in today', note: 'accepted punch-in', none: 'No one has punched in yet' },
+  stillIn: { title: 'Still on site', note: 'punched in, not punched out yet', none: 'No one is on site right now' },
+  notPunched: { title: 'Not punched in', note: 'active, no accepted punch-in', none: 'Everyone has punched in' },
+  pending: { title: 'Pending approvals', note: 'waiting for the admin check or HR approval', none: 'Nothing is waiting for approval' },
+  blocked: { title: 'Blocked attempts', note: 'punches the system refused', none: 'No blocked attempts' },
+  job: { note: 'active workers', none: 'No active workers' },
+};
+async function openDashboardListDrawer(list, date, filters, dept) {
+  const def = DASH_LISTS[list];
+  const overlay = document.createElement('div'); overlay.className = 'overlay';
+  overlay.innerHTML = `<div class="drawer drawer-wide"><button class="close">&times;</button>
+    <h2 style="margin-bottom:2px">${esc(dept ? (dept.job === '—' ? 'No department set' : dept.job) : def.title)}</h2>
+    <div data-body><div class="empty">Loading…</div></div></div>`;
+  document.body.appendChild(overlay);
+  overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+  overlay.querySelector('.close').onclick = () => overlay.remove();
+  const bodyEl = overlay.querySelector('[data-body]');
+  try {
+    const PUNCH_LIMIT = 1000; // the most the API returns in one call
+    const usesPunches = ['punchedIn', 'stillIn', 'notPunched', 'blocked'].includes(list);
+    const [all, punches, locations] = await Promise.all([
+      api('/workers'),
+      usesPunches ? api(`/punches?${new URLSearchParams({ date, result: list === 'blocked' ? 'blocked' : 'ok', limit: PUNCH_LIMIT })}`) : [],
+      filters.brand ? api('/reports/filters').then(f => f.locations) : [],
+    ]);
+    const brandSites = new Set(locations.filter(l => l.brand === filters.brand).map(l => l.id));
+    const inFilter = all.filter(w => (!filters.brand || brandSites.has(w.location_id)) && (!filters.locationId || w.location_id === filters.locationId)
+      && (!filters.vendorId || w.vendor_id === filters.vendorId) && (!filters.jobId || w.job_id === filters.jobId));
+    const active = inFilter.filter(w => w.status === 'approved');
+    const ins = new Map(), outs = new Map();
+    for (const p of punches) if (p.result === 'ok') (p.type === 'in' ? ins : outs).set(p.worker_id, p.ts);
+    let rows;
+    if (list === 'pending') rows = inFilter.filter(w => ['pending_admin', 'pending'].includes(w.status));
+    else if (list === 'punchedIn') rows = active.filter(w => ins.has(w.id));
+    else if (list === 'stillIn') rows = active.filter(w => ins.has(w.id) && !outs.has(w.id));
+    else if (list === 'notPunched') rows = active.filter(w => !ins.has(w.id));
+    else if (list === 'job') rows = active.filter(w => (w.designation || '—') === dept.job && (w.vendor_name || '—') === dept.vendor);
+    else if (list === 'blocked') { const byId = new Map(active.map(w => [w.id, w])); rows = punches.filter(p => byId.has(p.worker_id)).map(p => ({ ...byId.get(p.worker_id), punch: p })); }
+    else rows = active;
+    if (list !== 'blocked') rows.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+    const showTimes = list === 'punchedIn' || list === 'stillIn';
+    const cols = list === 'blocked' ? ['Worker', 'Time', 'Punch', 'Reason'] : ['Worker', dept ? 'Site' : 'Vendor and site', ...(dept ? [] : ['Department']), ...(showTimes ? ['In', ...(list === 'punchedIn' ? ['Out'] : [])] : ['Status'])];
+    const place = (w) => [dept ? null : w.vendor_name, w.location_name].filter(Boolean).join(' · ');
+    const cells = (w) => list === 'blocked'
+      ? `<td class="t-nowrap">${esc(fmtTime(w.punch.ts))}</td><td class="t-nowrap">${w.punch.type === 'in' ? 'Punch in' : 'Punch out'}</td><td>${val(reasonText(w.punch.reason || w.punch.face_match_note))}</td>`
+      : `<td>${val(place(w))}</td>${dept ? '' : `<td>${val(w.designation)}</td>`}${showTimes ? `<td class="t-nowrap">${esc(fmtTime(ins.get(w.id)))}</td>${list === 'punchedIn' ? `<td class="t-nowrap">${outs.has(w.id) ? esc(fmtTime(outs.get(w.id))) : NO_VALUE}</td>` : ''}` : `<td>${badge(w.status)}</td>`}`;
+    const count = `${rows.length} ${list === 'blocked' ? 'attempt' : 'worker'}${rows.length === 1 ? '' : 's'}`;
+    bodyEl.innerHTML = `
+      <p class="page-sub">${esc([count, dept ? `vendor ${dept.vendor}` : '', def.note, usesPunches ? dayText(date) : ''].filter(Boolean).join(' · '))}</p>
+      ${Object.keys(filters).length ? '<p class="hint" style="margin:-12px 0 16px">Only workers matching the dashboard filters.</p>' : ''}
+      ${punches.length >= PUNCH_LIMIT ? `<div class="error-box">Only the latest ${PUNCH_LIMIT} punches of the day could be loaded, so this list may not match the dashboard number.</div>` : ''}
+      <div class="table-wrap"><table class="data"><thead><tr>${cols.map(c => `<th>${c}</th>`).join('')}</tr></thead>
+      <tbody>${rows.map(w => `<tr class="clickable" tabindex="0" role="button" data-id="${esc(w.id)}"><td>${personCell(w.name, w.mobile)}</td>${cells(w)}</tr>`).join('') || emptyRow(cols.length, def.none)}</tbody></table></div>`;
+    bodyEl.querySelectorAll('tr[data-id]').forEach(tr => bindActivate(tr, () => openWorkerDrawer(tr.dataset.id)));
+  } catch (e) { bodyEl.innerHTML = `<div class="error-box" style="margin-top:14px">${esc(e.message)}</div>`; }
+}
+
 async function openWorkforceListDrawer(kind, value) {
   const overlay = document.createElement('div'); overlay.className = 'overlay';
   overlay.innerHTML = `<div class="drawer drawer-wide"><button class="close">&times;</button><div class="empty">Loading…</div></div>`;
@@ -560,8 +693,8 @@ async function openWorkforceListDrawer(kind, value) {
       <button class="close">&times;</button>
       <h2 style="margin-bottom:2px">${esc(value)}</h2>
       <p class="page-sub">${rows.length} worker${rows.length === 1 ? '' : 's'} — ${kind === 'vendor' ? 'this vendor' : 'this location'}</p>
-      <div class="table-wrap"><table class="data"><thead><tr><th>Name</th><th>Mobile</th><th>${kind === 'vendor' ? 'Location' : 'Vendor'}</th><th>Department</th><th>Status</th></tr></thead>
-      <tbody>${rows.map(w => `<tr class="clickable" tabindex="0" role="button" data-id="${esc(w.id)}"><td>${esc(w.name || '(unnamed)')}</td><td>${esc(w.mobile || '—')}</td><td>${esc(kind === 'vendor' ? (w.location_name || '—') : (w.vendor_name || '—'))}</td><td>${esc(w.designation || '—')}</td><td>${badge(w.status)}</td></tr>`).join('') || emptyRow(5, 'No workers found')}</tbody></table></div>`;
+      <div class="table-wrap"><table class="data"><thead><tr><th>Worker</th><th>${kind === 'vendor' ? 'Location' : 'Vendor'}</th><th>Department</th><th>Status</th></tr></thead>
+      <tbody>${rows.map(w => `<tr class="clickable" tabindex="0" role="button" data-id="${esc(w.id)}"><td>${personCell(w.name, w.mobile)}</td><td>${val(kind === 'vendor' ? w.location_name : w.vendor_name)}</td><td>${val(w.designation)}</td><td>${badge(w.status)}</td></tr>`).join('') || emptyRow(4, 'No workers found')}</tbody></table></div>`;
     overlay.querySelector('.close').onclick = () => overlay.remove();
     overlay.querySelectorAll('tr[data-id]').forEach(tr => bindActivate(tr, () => openWorkerDrawer(tr.dataset.id)));
   } catch (e) { overlay.querySelector('.drawer').innerHTML = `<button class="close">&times;</button><div class="error-box">${esc(e.message)}</div>`; overlay.querySelector('.close').onclick = () => overlay.remove(); }
@@ -854,10 +987,10 @@ async function renderRegularisations(content) {
       <button type="button" class="btn primary small" id="regBulkApprove">Approve selected</button>
       <button type="button" class="btn danger small" id="regBulkReject">Reject selected</button>
     </div>` : ''}
-    <div class="table-wrap"><table class="data"><thead><tr>${canDecide ? '<th><input type="checkbox" id="regSelectAll" aria-label="Select all pending" /></th>' : ''}<th>Date</th><th>Worker</th><th>Vendor</th><th>Site</th><th>Reason</th><th>Raised by</th><th>Status</th>${canDecide ? '<th></th>' : ''}</tr></thead><tbody id="regBody"><tr><td colspan="${canDecide ? 9 : 7}" class="empty">Loading…</td></tr></tbody></table></div>`;
+    <div class="table-wrap"><table class="data"><thead><tr>${canDecide ? '<th><input type="checkbox" id="regSelectAll" aria-label="Select all pending" /></th>' : ''}<th>Date</th><th>Worker</th><th>Reason</th><th>Raised by</th><th>Status</th>${canDecide ? '<th></th>' : ''}</tr></thead><tbody id="regBody"><tr><td colspan="${canDecide ? 7 : 5}" class="empty">Loading…</td></tr></tbody></table></div>`;
   let workerInfo = {};
   try { (await api('/workers')).forEach(w => { workerInfo[w.id] = w; }); } catch (e) { /* non-fatal */ }
-  const cols = canDecide ? 9 : 7;
+  const cols = canDecide ? 7 : 5;
   // Bulk approve/reject just loops the same single-row `/decide` call this screen already
   // used one row at a time - no new backend endpoint, so every existing validation/audit-log
   // entry still happens per request, just without a click per row (2026-11-21 follow-up to
@@ -898,10 +1031,10 @@ async function renderRegularisations(content) {
       });
       document.getElementById('regBody').innerHTML = rows.map(r => { const w = workerInfo[r.worker_id]; return `<tr>
         ${canDecide ? `<td>${r.status === 'pending' ? `<input type="checkbox" class="reg-sel" data-id="${esc(r.id)}" />` : ''}</td>` : ''}
-        <td>${esc(r.date)}</td><td>${esc(w ? w.name : r.worker_id)}</td><td>${esc(w ? w.vendor_name || '—' : '—')}</td><td>${esc(w ? w.location_name || '—' : '—')}</td>
-        <td>${esc(r.reason)}${r.ai_triage_note ? `<div class="muted" style="font-size:11.5px;margin-top:2px">🤖 ${esc(r.ai_triage_note)}</div>` : ''}</td>
+        <td class="t-nowrap">${esc(dayText(r.date))}</td><td>${personCell(w ? w.name : r.worker_id, w && [w.vendor_name, w.location_name].filter(Boolean).join(' · '))}</td>
+        <td class="t-long">${esc(r.reason)}${r.ai_triage_note ? `<div class="cell-sub">🤖 ${esc(r.ai_triage_note)}</div>` : ''}</td>
         <td>${esc(r.maker)}</td><td>${badge(r.status)}</td>
-        ${canDecide ? `<td>${r.status === 'pending' ? `<button class="btn primary small" data-id="${esc(r.id)}" data-d="approved">Approve</button> <button class="btn danger small" data-id="${esc(r.id)}" data-d="rejected">Reject</button>` : ''}</td>` : ''}
+        ${canDecide ? `<td class="t-actions">${r.status === 'pending' ? `<button class="btn primary small" data-id="${esc(r.id)}" data-d="approved">Approve</button> <button class="btn danger small" data-id="${esc(r.id)}" data-d="rejected">Reject</button>` : ''}</td>` : ''}
       </tr>`; }).join('') || emptyRow(cols, 'No requests');
       document.querySelectorAll('#regBody button[data-id]').forEach(b => b.onclick = async () => {
         try { await api(`/regularisations/${b.dataset.id}/decide`, { method: 'POST', body: { decision: b.dataset.d } }); toast('Updated', 'success'); load(); }
@@ -932,7 +1065,7 @@ async function renderVendorBill(content) {
       <button class="btn secondary small" id="dlBill">Download .xlsx</button>
       ${canLock ? `<button class="btn secondary small" id="lockBtn">…</button>` : ''}
     </div>
-    <div class="table-wrap"><table class="data"><thead><tr><th>Vendor</th><th>Workers</th><th>System days</th><th>Invoice days</th><th>Gap</th><th>Status</th>${canWrite ? '<th></th>' : ''}</tr></thead><tbody id="billBody"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody></table></div>`;
+    <div class="table-wrap"><table class="data"><thead><tr><th>Vendor</th><th class="t-num">Workers</th><th class="t-num">System days</th><th class="t-num">Invoice days</th><th class="t-num">Gap</th><th>Status</th>${canWrite ? '<th></th>' : ''}</tr></thead><tbody id="billBody"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody></table></div>`;
   async function load() {
     const m = document.getElementById('billMonth').value;
     try {
@@ -950,10 +1083,10 @@ async function renderVendorBill(content) {
         };
       }
       document.getElementById('billBody').innerHTML = data.rows.map(r => `<tr>
-        <td>${esc(r.vendorName)}</td><td>${r.workers}</td><td>${r.systemDays}</td>
-        <td>${r.invoiceDays == null ? '—' : r.invoiceDays}</td><td>${r.gap == null ? '—' : r.gap}</td>
+        <td>${thingCell(r.vendorName, 'building')}</td><td class="t-num">${r.workers}</td><td class="t-num">${r.systemDays}</td>
+        <td class="t-num">${r.invoiceDays == null ? NO_VALUE : r.invoiceDays}</td><td class="t-num">${r.gap == null ? NO_VALUE : r.gap}</td>
         <td>${badge(r.status)}</td>
-        ${canWrite ? `<td><button class="btn secondary small" data-v="${esc(r.vendorId)}">Edit</button></td>` : ''}
+        ${canWrite ? `<td class="t-actions"><button class="btn secondary small" data-v="${esc(r.vendorId)}">Edit</button></td>` : ''}
       </tr>`).join('') || emptyRow(7, 'No data for this month');
       document.querySelectorAll('#billBody button[data-v]').forEach(b => b.onclick = () => {
         const row = data.rows.find(r => r.vendorId === b.dataset.v);
@@ -982,7 +1115,7 @@ async function renderUsers(content) {
     <h2>Admin Users</h2>
     <p class="page-sub">HR / Finance / MIS / manager logins for this portal</p>
     <div class="actions-row" style="margin-bottom:14px"><button class="btn primary small" id="addUserBtn">+ Add user</button></div>
-    <div class="table-wrap"><table class="data"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Scope</th><th>Status</th><th></th></tr></thead><tbody id="usersBody"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody></table></div>`;
+    <div class="table-wrap"><table class="data"><thead><tr><th>User</th><th>Role</th><th>Scope</th><th>Status</th><th></th></tr></thead><tbody id="usersBody"><tr><td colspan="5" class="empty">Loading…</td></tr></tbody></table></div>`;
   let roles = [];
   try { roles = await api('/admin-users/roles'); } catch (e) { /* non-fatal, form just won't have options */ }
   const [locations, vendors, jobs] = await Promise.all([
@@ -1001,15 +1134,15 @@ async function renderUsers(content) {
     try {
       const rows = await api('/admin-users');
       document.getElementById('usersBody').innerHTML = rows.map(u => `<tr>
-        <td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${esc(roleLabel(u.role))}</td><td>${esc(scopeText(u))}</td><td>${badge(u.status)}</td>
-        <td><button class="btn secondary small" data-reset="${esc(u.id)}">Reset password</button></td>
-      </tr>`).join('') || emptyRow(6, 'No admin users yet');
+        <td>${personCell(u.name, u.email)}</td><td>${esc(roleLabel(u.role))}</td><td>${val(scopeText(u))}</td><td>${badge(u.status)}</td>
+        <td class="t-actions"><button class="btn secondary small" data-reset="${esc(u.id)}">Reset password</button></td>
+      </tr>`).join('') || emptyRow(5, 'No admin users yet');
       document.querySelectorAll('#usersBody button[data-reset]').forEach(b => b.onclick = async () => {
         if (!await openConfirmDialog('Reset this user\'s password to a new temporary one?', { confirmLabel: 'Reset password' })) return;
         try { const r = await api(`/admin-users/${b.dataset.reset}/reset-password`, { method: 'POST', body: {} }); openSecretDialog('New temporary password', r.password, 'Share this with the user — it won\'t be shown again.'); }
         catch (e) { toast(e.message, 'error'); }
       });
-    } catch (e) { document.getElementById('usersBody').innerHTML = emptyRow(6, e.message); }
+    } catch (e) { document.getElementById('usersBody').innerHTML = emptyRow(5, e.message); }
   }
   document.getElementById('addUserBtn').onclick = () => openAddUserForm(roles, load);
   load();
@@ -1176,10 +1309,10 @@ async function renderAttendanceDayLog(body) {
       const blocked = rows.filter(p => p.result === 'blocked').length;
       summary.textContent = `${punchIns} accepted in · ${punchOuts} accepted out · ${blocked} blocked${rows.length === limit ? ` · Latest ${limit} results shown. Narrow the filters for earlier punches.` : ''}`;
       logBody.innerHTML = rows.map(p => `<tr>
-        <td><strong>${esc(p.worker_name || p.worker_id)}</strong></td><td>${esc(vendors.get(p.vendor_id) || '—')}</td><td>${esc(locations.get(p.location_id) || '—')}</td>
+        <td>${personCell(p.worker_name || p.worker_id)}</td><td>${val(vendors.get(p.vendor_id))}</td><td>${val(locations.get(p.location_id))}</td>
         <td class="t-nowrap">${p.ts ? punchTime.format(p.ts) : '—'}</td><td class="t-nowrap">${p.type === 'in' ? 'Punch in' : p.type === 'out' ? 'Punch out' : esc(p.type)}</td>
         <td>${p.result === 'ok' ? '<span class="badge approved">Accepted</span>' : p.result === 'blocked' ? '<span class="badge rejected">Blocked</span>' : badge(p.result)}</td>
-        <td class="t-nowrap">${p.distance_m != null ? Math.round(p.distance_m) + ' m' : '—'}</td><td>${esc(p.reason || '—')}</td>
+        <td class="t-nowrap">${p.distance_m != null ? Math.round(p.distance_m) + ' m' : NO_VALUE}</td><td class="t-long">${val(reasonText(p.reason))}</td>
       </tr>`).join('') || emptyRow(8, 'No punches match these filters.');
     } catch (e) {
       if (current === request) logBody.innerHTML = emptyRow(8, `Could not load punches. ${e.message}`);
@@ -1316,8 +1449,8 @@ async function renderExceptions(content) {
       const rows = await api(`/punches?${qs}`);
       document.getElementById('excBody').innerHTML = rows.map(p => `<tr>
         <td>${p.selfie_data_url ? `<img src="${esc(p.selfie_data_url)}" style="width:40px;height:40px;border-radius:6px;object-fit:cover" />` : '—'}</td>
-        <td class="t-nowrap">${fmtDateTime(p.ts)}</td><td>${esc(p.worker_name || p.worker_id)}</td><td>${esc(p.reason || p.face_match_note || '—')}</td><td>${p.risk_score != null ? p.risk_score : '—'}</td>
-        ${canConfirmRef ? `<td>${p.selfie_data_url ? `<button class="btn secondary small" data-w="${esc(p.worker_id)}" data-p="${esc(p.id)}">Set as reference photo</button>` : ''}</td>` : ''}
+        <td class="t-nowrap">${whenCell(p.ts)}</td><td class="cell-main">${esc(p.worker_name || p.worker_id)}</td><td class="t-long">${val(reasonText(p.reason || p.face_match_note))}</td><td>${p.risk_score != null ? p.risk_score : NO_VALUE}</td>
+        ${canConfirmRef ? `<td class="t-actions">${p.selfie_data_url ? `<button class="btn secondary small" data-w="${esc(p.worker_id)}" data-p="${esc(p.id)}">Set as reference photo</button>` : ''}</td>` : ''}
       </tr>`).join('') || emptyRow(6, 'No blocked attempts in the last 14 days');
       document.querySelectorAll('#excBody button[data-w]').forEach(b => b.onclick = async () => {
         if (!await openConfirmDialog('Confirm this selfie is genuinely this worker, and use it as their reference photo for future face-match checks?', { confirmLabel: 'Confirm and set' })) return;
@@ -1431,10 +1564,10 @@ async function renderRequests(content) {
       let rows = await api('/worker-requests');
       rows = rows.filter(r => (!status || r.status === status) && (!type || r.type === type));
       document.getElementById('reqBody').innerHTML = rows.map(r => `<tr>
-        <td>${esc(r.worker_name)}</td><td>${esc(r.type)}</td>
-        <td>${r.type === 'transfer' ? `→ ${esc(r.to_location || r.to_vendor || '—')}` : esc(r.exit_date || '—')}</td>
-        <td>${esc(r.reason)}</td><td>${badge(r.status)}</td><td>${esc(r.raised_by)}</td>
-        <td>
+        <td>${personCell(r.worker_name)}</td><td><span class="tag tag-${r.type === 'transfer' ? 'blue' : 'plain'}">${esc(actionLabel(r.type))}</span></td>
+        <td>${r.type === 'transfer' ? `→ ${esc(r.to_location || r.to_vendor || '—')}` : val(dayText(r.exit_date))}</td>
+        <td class="t-long">${esc(r.reason)}</td><td>${badge(r.status)}</td><td>${esc(r.raised_by)}</td>
+        <td class="t-actions">
           ${r.status === 'pending' && r.type === 'transfer' && canRaise ? `<button class="btn primary small" data-act="accept" data-id="${esc(r.id)}">Accept</button>` : ''}
           ${(r.status === 'accepted' || (r.status === 'pending' && r.type === 'exit')) && canComplete ? `<button class="btn primary small" data-act="complete" data-id="${esc(r.id)}">Complete</button>` : ''}
           ${(r.status === 'pending' || r.status === 'accepted') && canRaise ? `<button class="btn danger small" data-act="reject" data-id="${esc(r.id)}">Reject</button>` : ''}
@@ -1701,7 +1834,7 @@ async function renderVendorsTab(body, readOnly) {
   async function load() {
     try {
       const rows = await api('/vendors');
-      document.getElementById('vList').innerHTML = rows.map(v => `<tr><td>${esc(v.name)}</td><td>${esc(v.gstin || '—')}</td><td>${esc(v.contact_person || '—')}</td><td>${esc(v.phone || '—')}</td><td>${badge(v.status)}</td>${readOnly ? '' : `<td><button class="btn secondary small" data-edit="${esc(v.id)}">Edit</button></td>`}</tr>`).join('') || emptyRow(cols, 'No vendors yet');
+      document.getElementById('vList').innerHTML = rows.map(v => `<tr><td>${thingCell(v.name, 'building')}</td><td>${val(v.gstin)}</td><td>${val(v.contact_person)}</td><td>${val(v.phone)}</td><td>${badge(v.status)}</td>${readOnly ? '' : `<td class="t-actions"><button class="btn secondary small" data-edit="${esc(v.id)}">Edit</button></td>`}</tr>`).join('') || emptyRow(cols, 'No vendors yet');
       if (!readOnly) document.querySelectorAll('#vList button[data-edit]').forEach(b => b.onclick = () => openVendorForm(rows.find(v => v.id === b.dataset.edit), load));
     } catch (e) { document.getElementById('vList').innerHTML = emptyRow(cols, e.message); }
   }
@@ -1793,7 +1926,7 @@ async function renderLocationsTab(body) {
   async function load() {
     try {
       const rows = await api('/locations');
-      document.getElementById('lList').innerHTML = rows.map(l => `<tr><td>${esc(l.name)}</td><td>${esc(l.brand || '—')}</td><td>${l.radius}m</td><td><button class="btn secondary small" data-edit="${esc(l.id)}">Edit</button></td></tr>`).join('') || emptyRow(4, 'No sites yet');
+      document.getElementById('lList').innerHTML = rows.map(l => `<tr><td>${thingCell(l.name, 'mapPin')}</td><td>${val(l.brand)}</td><td>${l.radius} m</td><td class="t-actions"><button class="btn secondary small" data-edit="${esc(l.id)}">Edit</button></td></tr>`).join('') || emptyRow(4, 'No sites yet');
       document.querySelectorAll('#lList button[data-edit]').forEach(b => b.onclick = () => openLocationForm(rows.find(l => l.id === b.dataset.edit), load));
     } catch (e) { document.getElementById('lList').innerHTML = emptyRow(4, e.message); }
   }
@@ -1838,7 +1971,7 @@ function openLocationForm(l, onChange) {
   // basemap tier, see credentials.env for the key's registration details.
   L.tileLayer('https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png?key=cb1_5dcb_1_fcdacd797e44fca61a113b75', { maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/attributions">CARTO</a>' }).addTo(map);
   const marker = L.marker([startLat, startLng], { draggable: true }).addTo(map);
-  const circle = L.circle([startLat, startLng], { radius: Number(radiusEl.value) || 150, color: '#4152d6', fillOpacity: 0.08 }).addTo(map);
+  const circle = L.circle([startLat, startLng], { radius: Number(radiusEl.value) || 150, color: '#2f6ca8', fillOpacity: 0.08 }).addTo(map);
   // The drawer's slide-in is still animating when this runs, so Leaflet can measure a
   // zero-width container and lay the tiles out wrong - re-measure once it's settled.
   setTimeout(() => map.invalidateSize(), 150);
@@ -1891,7 +2024,7 @@ async function renderJobsTab(body) {
   async function load() {
     try {
       const rows = await api('/jobs');
-      document.getElementById('jList').innerHTML = rows.map(j => `<tr><td>${esc(j.icon || '—')}</td><td>${esc(j.name)}</td><td>${esc(j.name_hi || '—')}</td><td><span class="badge ${j.active ? 'approved' : 'rejected'}">${j.active ? 'active' : 'retired'}</span></td><td><button class="btn secondary small" data-edit="${esc(j.id)}">Edit</button></td></tr>`).join('') || emptyRow(5, 'No jobs yet');
+      document.getElementById('jList').innerHTML = rows.map(j => `<tr><td><span class="cell-mark square">${j.icon ? esc(j.icon) : svgIcon('briefcase')}</span></td><td class="cell-main">${esc(j.name)}</td><td>${val(j.name_hi)}</td><td><span class="badge ${j.active ? 'approved' : 'rejected'}">${j.active ? 'active' : 'retired'}</span></td><td class="t-actions"><button class="btn secondary small" data-edit="${esc(j.id)}">Edit</button></td></tr>`).join('') || emptyRow(5, 'No jobs yet');
       document.querySelectorAll('#jList button[data-edit]').forEach(b => b.onclick = () => openJobForm(rows.find(j => j.id === b.dataset.edit), load));
     } catch (e) { document.getElementById('jList').innerHTML = emptyRow(5, e.message); }
   }
@@ -1932,8 +2065,8 @@ async function renderKiosks(content) {
   async function load() {
     try {
       const rows = await api('/kiosks');
-      document.getElementById('kList').innerHTML = rows.map(k => `<tr><td>${esc(k.name)}</td><td>${esc(k.location_name || '—')}</td><td>${badge(k.status)}</td><td>${k.paired_at ? 'Yes' : 'Not yet'}</td>
-        <td><button class="btn secondary small" data-code="${esc(k.id)}">New code</button> <button class="btn ${k.status === 'active' ? 'danger' : 'secondary'} small" data-toggle="${esc(k.id)}" data-next="${k.status === 'active' ? 'retired' : 'active'}">${k.status === 'active' ? 'Retire' : 'Reactivate'}</button></td>
+      document.getElementById('kList').innerHTML = rows.map(k => `<tr><td>${thingCell(k.name, 'camera')}</td><td>${val(k.location_name)}</td><td>${badge(k.status)}</td><td>${k.paired_at ? 'Yes' : 'Not yet'}</td>
+        <td class="t-actions"><button class="btn secondary small" data-code="${esc(k.id)}">New code</button> <button class="btn ${k.status === 'active' ? 'danger' : 'secondary'} small" data-toggle="${esc(k.id)}" data-next="${k.status === 'active' ? 'retired' : 'active'}">${k.status === 'active' ? 'Retire' : 'Reactivate'}</button></td>
       </tr>`).join('') || emptyRow(5, 'No gate tablets yet');
       document.querySelectorAll('#kList button[data-code]').forEach(b => b.onclick = async () => {
         try { const r = await api(`/kiosks/${b.dataset.code}/new-code`, { method: 'POST', body: {} }); openSecretDialog('Pairing code', r.pairingCode, `Valid for ${r.pairingExpiresInHours} hours. Enter it on the tablet.`); }
@@ -2012,7 +2145,7 @@ async function renderAudit(content) {
   try {
     all = await api('/audit');
     const actions = [...new Set(all.map(a => a.action))].sort();
-    document.getElementById('auAction').insertAdjacentHTML('beforeend', actions.map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join(''));
+    document.getElementById('auAction').insertAdjacentHTML('beforeend', actions.map(a => `<option value="${esc(a)}">${esc(actionLabel(a))}</option>`).join(''));
   } catch (e) { document.getElementById('auBody').innerHTML = emptyRow(4, e.message); return; }
   const AUDIT_PAGE_SIZE = 25;
   function renderRows() {
@@ -2022,7 +2155,7 @@ async function renderAudit(content) {
       (!q || (a.user || '').toLowerCase().includes(q) || (a.detail || '').toLowerCase().includes(q)));
     const tbody = document.getElementById('auBody');
     const { pageRows, page, totalPages } = pageOf(tbody, rows, AUDIT_PAGE_SIZE);
-    tbody.innerHTML = pageRows.map(a => `<tr><td class="t-nowrap">${fmtDateTime(a.ts)}</td><td class="t-nowrap">${esc(a.user)}</td><td class="t-nowrap">${esc(a.action)}</td><td>${esc(a.detail || '—')}</td></tr>`).join('') || emptyRow(4, 'No entries');
+    tbody.innerHTML = pageRows.map(a => `<tr><td class="t-nowrap">${whenCell(a.ts)}</td><td class="t-nowrap">${a.user === 'system' ? thingCell('System', 'settings') : personCell(a.user)}</td><td class="t-nowrap">${actionTag(a.action)}</td><td class="t-long">${val(a.detail)}</td></tr>`).join('') || emptyRow(4, 'No entries');
     renderPager(tbody, rows.length, page, totalPages, AUDIT_PAGE_SIZE, renderRows);
   }
   document.getElementById('auAction').onchange = () => { resetPager(document.getElementById('auBody')); renderRows(); };
